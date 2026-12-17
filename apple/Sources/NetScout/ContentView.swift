@@ -87,7 +87,7 @@ struct RootView: View {
         .alert(
             "Rete riconosciuta",
             isPresented: Binding(
-                get: { model.networkSuggestion != nil && model.errorMessage == nil },
+                get: { model.networkSuggestion != nil && model.errorMessage == nil && model.skippedNotice == nil },
                 set: { if !$0 { model.networkSuggestion = nil } }
             ),
             presenting: model.networkSuggestion
@@ -99,6 +99,18 @@ struct RootView: View {
             Button("Ignora", role: .cancel) {}
         } message: { match in
             Text(match.explanation)
+        }
+        .alert(
+            "VLAN saltate",
+            isPresented: Binding(
+                get: { model.skippedNotice != nil && model.errorMessage == nil },
+                set: { if !$0 { model.skippedNotice = nil } }
+            ),
+            presenting: model.skippedNotice
+        ) { _ in
+            Button("OK") {}
+        } message: { message in
+            Text(message)
         }
         .alert(
             "Errore",
@@ -297,7 +309,7 @@ struct ScanTable: View {
                 model.forgetOffline(id: id)
             },
             notes: notes,
-            segment: model.scannedVLAN == nil ? nil : { model.segment(of: $0) }
+            segment: model.scannedVLANs.isEmpty ? nil : { model.segment(of: $0) }
         )
         .overlay { emptyState }
     }

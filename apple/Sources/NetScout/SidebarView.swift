@@ -301,7 +301,9 @@ struct SidebarView: View {
                 .foregroundStyle(model.vlan.problem != nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
         }
         .buttonStyle(.borderless)
-        .help(model.vlan.isOn ? "Scansiona anche la VLAN \(model.vlan.tag)" : "Scansiona anche una VLAN taggata")
+        .help(model.vlan.isOn && !model.vlan.selected.isEmpty
+              ? "Scansiona anche \(model.vlan.tags.map { "VLAN \($0)" }.joined(separator: ", "))"
+              : "Scansiona anche VLAN taggate")
         .popover(isPresented: $showingVLAN, arrowEdge: .trailing) {
             VLANOptions(vlan: model.vlan)
                 .padding(14)
@@ -378,7 +380,7 @@ struct SidebarView: View {
 
     /// Offered when not scanning and the VLAN settings are not as at launch.
     private var showsReset: Bool {
-        !running && !model.vlan.isPreparing && (model.vlan.isAvailable || model.vlan.active != nil)
+        !running && !model.vlan.isPreparing && (model.vlan.isAvailable || !model.vlan.active.isEmpty)
     }
 
     private var resetButton: some View {
@@ -390,8 +392,9 @@ struct SidebarView: View {
         }
         .buttonStyle(.bordered)
         .disabled(!model.vlan.canReset)
-        .help(model.vlan.active.map { "Reset VLAN: toglie «Abilita VLAN scan», azzera le impostazioni VLAN e rimuove l'interfaccia \($0.interface) dal Mac" }
-            ?? "Reset VLAN: toglie «Abilita VLAN scan» e azzera le impostazioni VLAN")
+        .help(model.vlan.active.isEmpty
+              ? "Reset VLAN: toglie «Abilita VLAN scan» e azzera le impostazioni VLAN"
+              : "Reset VLAN: toglie «Abilita VLAN scan», azzera le impostazioni VLAN e rimuove dal Mac \(model.vlan.active.map(\.interface).joined(separator: ", "))")
     }
 
     private func typeCounts(_ hosts: [Host]) -> [(type: DeviceType, count: Int)] {
@@ -401,48 +404,34 @@ struct SidebarView: View {
     }
 }
 
-/// "Also a tagged VLAN" on the scan's interface (shown only when it can
-/// carry VLANs): the switch and, when on, the tag and how the Mac gets an
-/// address in it.
+/// "Also tagged VLANs" on the scan's interface (shown only when it can
+/// carry VLANs): the switch and, when on, the VLANs to tick and how the Mac
+/// gets an address in them.
 private struct VLANOptions: View {
     @Bindable var vlan: TaggedVLAN
 
-    /// The menu's "Altro…": the tag is written by hand.
-    private static let other = "other"
-
-    /// The menu's choice: a tag heard on the cable, "Altro…", or nothing yet.
-    private var choice: Binding<String> {
-        Binding(
-            get: { vlan.typingTag ? Self.other : vlan.tag },
-            set: { value in
-                vlan.typingTag = value == Self.other
-                if value != Self.other { vlan.tag = value }
-            }
-        )
-    }
+    /// Past this many rows the list scrolls.
+    private static let visibleRows = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Abilita VLAN scan", isOn: $vlan.enabled)
                 .toggleStyle(.checkbox)
-                .help("\(vlan.parent ?? "Questa porta") può ricevere VLAN taggate: scansiona anche una di quelle che arrivano sullo stesso cavo")
+                .help("\(vlan.parent ?? "Questa porta") può ricevere VLAN taggate: scansiona anche quelle che arrivano sullo stesso cavo")
             if vlan.enabled {
                 HStack(spacing: 6) {
-                    Picker("VLAN", selection: choice) {
-                        if vlan.tag.isEmpty && !vlan.typingTag {
-                            Text(vlan.isDiscovering ? "Ricerca delle VLAN…" : "Scegli la VLAN").tag("")
-                        } else if !vlan.typingTag && vlan.chosen == nil {
-                            // Chosen earlier, not heard in this listening.
-                            Text("VLAN \(vlan.tag)").tag(vlan.tag)
+                    Text(vlan.isDiscovering && vlan.discovered.isEmpty ? "Ricerca delle VLAN…" : "VLAN sul cavo")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if !vlan.discovered.isEmpty {
+                        Button(Set(vlan.discovered.map(\.tag)).isSubset(of: vlan.selected) ? "Nessuna" : "Tutte") {
+                            vlan.toggleAll()
                         }
-                        ForEach(vlan.discovered) { found in
-                            Text(found.label).tag(String(found.tag))
-                        }
-                        Divider()
-                        Text("Altro…").tag(Self.other)
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .help("Spunta tutte le VLAN sentite sul cavo, o togli tutte le spunte")
                     }
-                    .labelsHidden()
-                    .help("Le VLAN sentite sul cavo, con la rete e i dispositivi visti in ciascuna; Altro… per scrivere il tag")
                     if vlan.isDiscovering {
                         ProgressView()
                             .controlSize(.small)
@@ -457,22 +446,31 @@ private struct VLANOptions: View {
                         .help("Ascolta di nuovo il cavo per \(TaggedVLAN.listenSeconds) secondi")
                     }
                 }
-                if vlan.typingTag {
-                    TextField("Tag", text: $vlan.tag, prompt: Text("Tag (1–4094)"))
-                        .textFieldStyle(.roundedBorder)
-                        .help("ID della VLAN (1–4094)")
+                if !vlan.listed.isEmpty {
+                    tagList
                 }
-                Picker("Indirizzo", selection: $vlan.addressing) {
-                    Text("DHCP").tag(TaggedVLAN.Addressing.dhcp)
-                    Text("Fisso").tag(TaggedVLAN.Addressing.manual)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .help("Come ottenere un indirizzo nella VLAN: dal suo DHCP o uno fisso scritto qui")
-                if vlan.addressing == .manual {
-                    TextField("Indirizzo", text: $vlan.address, prompt: Text(vlan.suggestedAddress ?? "172.20.20.250/24"))
-                        .textFieldStyle(.roundedBorder)
-                        .help("Un indirizzo libero nella VLAN, con il prefisso della sua rete")
+                TextField("Aggiungi tag", text: $vlan.typedTags, prompt: Text("Aggiungi tag (es. 24, 78)"))
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { vlan.addTypedTags() }
+                    .help("ID di VLAN non sentite sul cavo (1–4094), separati da virgole; Invio per aggiungerle spuntate")
+                if vlan.allowsManual {
+                    Picker("Indirizzo", selection: $vlan.addressing) {
+                        Text("DHCP").tag(TaggedVLAN.Addressing.dhcp)
+                        Text("Fisso").tag(TaggedVLAN.Addressing.manual)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .help("Come ottenere un indirizzo nella VLAN: dal suo DHCP o uno fisso scritto qui")
+                    if vlan.addressing == .manual {
+                        TextField("Indirizzo", text: $vlan.address, prompt: Text(vlan.suggestedAddress ?? "172.20.20.250/24"))
+                            .textFieldStyle(.roundedBorder)
+                            .help("Un indirizzo libero nella VLAN, con il prefisso della sua rete")
+                    }
+                } else {
+                    Text("Con più VLAN l'indirizzo arriva dal DHCP di ciascuna: quelle senza DHCP vengono saltate e segnalate a fine scansione.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2...4)
                 }
                 // Not fixedSize: measured at a tiny width for the window's
                 // minimum size it would ask for one word per line and push
@@ -484,31 +482,65 @@ private struct VLANOptions: View {
         }
     }
 
+    /// A checkbox per VLAN heard or ticked.
+    @ViewBuilder
+    private var tagList: some View {
+        let rows = VStack(alignment: .leading, spacing: 3) {
+            ForEach(vlan.listed, id: \.self) { tag in
+                Toggle(isOn: Binding(
+                    get: { vlan.selected.contains(tag) },
+                    set: { vlan.toggle(tag, on: $0) }
+                )) {
+                    Text(vlan.label(tag))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(vlan.heard(tag) == nil ? .secondary : .primary)
+                }
+                .toggleStyle(.checkbox)
+                .help(vlan.heard(tag) == nil ? "VLAN \(tag), aggiunta a mano (non sentita in quest'ascolto)" : vlan.label(tag))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if vlan.listed.count > Self.visibleRows {
+            ScrollView { rows }
+                .frame(height: CGFloat(Self.visibleRows) * 21)
+        } else {
+            rows
+        }
+    }
+
     @ViewBuilder
     private var status: some View {
-        if let active = vlan.active {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("\(active.interface) · \(active.ipv4) · rete \(active.cidr)")
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                Spacer(minLength: 0)
-                Button("Disattiva") { vlan.deactivate() }
-                    .buttonStyle(.link)
-                    .help("Rimuovi l'interfaccia VLAN dal Mac")
-            }
-        } else if vlan.isPreparing {
-            Text(vlan.addressing == .dhcp ? "Creazione dell'interfaccia e richiesta al DHCP…" : "Creazione dell'interfaccia…")
+        if vlan.isPreparing {
+            Text(vlan.effectiveAddressing == .dhcp
+                 ? (vlan.preparingCount == 1 ? "Creazione dell'interfaccia e richiesta al DHCP…" : "Creazione di \(vlan.preparingCount) interfacce e richiesta ai loro DHCP…")
+                 : "Creazione dell'interfaccia…")
                 .foregroundStyle(.secondary)
+        } else if !vlan.active.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(vlan.active, id: \.interface) { active in
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Text("VLAN \(active.settings.tag) · \(active.interface) · \(active.ipv4) · rete \(active.cidr)")
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+                Button(vlan.active.count == 1 ? "Disattiva" : "Disattiva tutte") { vlan.deactivate() }
+                    .buttonStyle(.link)
+                    .help(vlan.active.count == 1 ? "Rimuovi l'interfaccia VLAN dal Mac" : "Rimuovi le interfacce VLAN dal Mac")
+            }
         } else if vlan.isDiscovering {
             Text("In ascolto su \(vlan.parent ?? "") per \(TaggedVLAN.listenSeconds) secondi: \(vlan.discovered.count == 1 ? "1 VLAN trovata" : "\(vlan.discovered.count) VLAN trovate") finora.")
                 .foregroundStyle(.secondary)
+        } else if let problem = vlan.typedProblem {
+            Text(problem).foregroundStyle(.orange)
         } else if let problem = vlan.discoveryProblem {
             Text(problem).foregroundStyle(.orange)
         } else if let problem = vlan.problem {
             Text(problem).foregroundStyle(.orange)
         } else {
-            Text("NetScout crea l'interfaccia della VLAN all'avvio della scansione e la rimuove quando la disattivi o chiudi l'app. La password di amministratore si chiede una volta sola.")
+            Text("NetScout crea le interfacce delle VLAN all'avvio della scansione e le rimuove quando le disattivi o chiudi l'app. La password di amministratore si chiede una volta sola.")
                 .foregroundStyle(.secondary)
         }
     }

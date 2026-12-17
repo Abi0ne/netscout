@@ -257,7 +257,7 @@ async fn ask(
     let mut found = Vec::new();
     let mut buf = vec![0u8; 9000];
     for _ in 0..2 {
-        let _ = socket.send_to(msg, to).await;
+        names::send_udp(socket, msg, to).await;
         let deadline = Instant::now() + wait / 2;
         loop {
             match tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await {

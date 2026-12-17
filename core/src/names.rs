@@ -26,6 +26,16 @@ use tokio::time::Instant;
 /// Longest hostname `getnameinfo` can return (`NI_MAXHOST`).
 const NI_MAXHOST: usize = 1025;
 
+/// How long one UDP send may wait for room in the socket. A socket whose
+/// interface went down mid-scan (a VLAN taken down) can stay unwritable,
+/// and the scan must not wait for it forever.
+const SEND_WAIT: Duration = Duration::from_secs(1);
+
+/// Send `msg` to `to`; false if it failed or could not leave in time.
+pub(crate) async fn send_udp<A: tokio::net::ToSocketAddrs>(socket: &UdpSocket, msg: &[u8], to: A) -> bool {
+    matches!(tokio::time::timeout(SEND_WAIT, socket.send_to(msg, to)).await, Ok(Ok(_)))
+}
+
 const MDNS_PORT: u16 = 5353;
 const NETBIOS_PORT: u16 = 137;
 const DNS_TYPE_PTR: u16 = 12;
@@ -98,7 +108,7 @@ async fn query_all(
     for (i, &ip) in hosts.iter().enumerate() {
         let id = 0x4e00 ^ i as u16;
         // A send error (host unreachable, …) just means no answer.
-        if socket.send_to(&build(ip, id), (ip, port)).await.is_ok() {
+        if send_udp(&socket, &build(ip, id), (ip, port)).await {
             ids.insert(ip, id);
         }
     }
@@ -115,7 +125,7 @@ async fn query_all(
             Err(_) if resend_at.take().is_some() => {
                 for (&ip, &id) in &ids {
                     if !found.contains_key(&ip) {
-                        let _ = socket.send_to(&build(ip, id), (ip, port)).await;
+                        send_udp(&socket, &build(ip, id), (ip, port)).await;
                     }
                 }
                 continue;

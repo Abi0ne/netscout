@@ -16,12 +16,17 @@ import Foundation
 /// digits and dots).
 ///
 /// - `up TAG PORT dhcp|manual ADDRESS NETMASK`: makes `vlanN` on PORT and
-///   answers "vlanN 172.20.20.250 0xffffff00".
+///   answers "vlanN 172.20.20.250 0xffffff00" once it has its address
+///   (several can be waiting for their DHCP at once).
 /// - `down vlanN`: removes one it made.
 /// - `listen PORT SECONDS`: listens for the tagged frames other devices
 ///   send on PORT, summed up line by line ("frames TAG COUNT", "mac TAG
 ///   MAC", "net TAG A.B.C COUNT", then "end") in the file it answers with.
 /// - `quiet`: stops listening.
+///
+/// Every interface it made with an address is kept up with that address:
+/// making or removing another VLAN on the same port takes the others down,
+/// and they also went down once on their own in the middle of a scan.
 /// - `neighbor PORT SECONDS`: waits up to SECONDS for the LLDP or CDP
 ///   announcement of the device at the other end of PORT's cable, and
 ///   answers once done with the path of a capture file (pcap, empty of
@@ -158,7 +163,50 @@ final class VLANAgent {
           mv "$out/$1.tmp" "$out/$1.res"
         }
 
-        down() { ipconfig set "$1" NONE >/dev/null 2>&1; ifconfig "$1" destroy 2>/dev/null; }
+        down() { rm -f "$out/$1.addr"; ipconfig set "$1" NONE >/dev/null 2>&1; ifconfig "$1" destroy 2>/dev/null; }
+
+        isup() { ifconfig "$1" 2>/dev/null | head -1 | grep -q "<UP"; }
+
+        # Making or removing a VLAN interface on a port takes the others on
+        # that port down, and macOS then drops their address. Each one with
+        # an address has it in vlanN.addr ("IP NETMASK dhcp|manual"): up
+        # again, and the address back if it went.
+        keep() {
+          for kf in "$out"/vlan*.addr; do
+            [ -f "$kf" ] || continue
+            kv=$(basename "$kf" .addr)
+            ifconfig $kv >/dev/null 2>&1 || { rm -f "$kf"; continue; }
+            read -r kip kmask kway < "$kf"
+            isup $kv && ifconfig $kv | grep -q "inet $kip " && continue
+            echo "$(date +%H:%M:%S) $kv restored" >> "$out/keep.log"
+            isup $kv || ifconfig $kv up
+            ifconfig $kv | grep -q "inet $kip " && continue
+            if [ "$kway" = dhcp ]; then ipconfig set $kv MANUAL $kip $kmask; else ifconfig $kv inet $kip netmask $kmask; fi
+          done
+        }
+
+        # Every interface with an address is up and has it.
+        healthy() {
+          for kf in "$out"/vlan*.addr; do
+            [ -f "$kf" ] || continue
+            kv=$(basename "$kf" .addr)
+            read -r kip kmask kway < "$kf"
+            isup $kv && ifconfig $kv | grep -q "inet $kip " || return 1
+          done
+        }
+
+        # keep() until all is healthy twice in a row, a second apart (the
+        # others go down a moment after the change), for up to 10 seconds.
+        steady() {
+          keep; sok=0; si=0
+          while [ $sok -lt 2 ] && [ $si -lt 10 ]; do
+            sleep 1; keep; si=$((si+1))
+            if healthy; then sok=$((sok+1)); else sok=0; fi
+          done
+        }
+
+        # The same, in the background.
+        settle() { ( steady ) & }
 
         # The agent ignores HUP, INT and TERM (see VLANAgent.start) and so does
         # all it starts: only KILL stops tcpdump.
@@ -192,33 +240,54 @@ final class VLANAgent {
           if ! ifconfig $v vlan $tag vlandev $parent || ! ifconfig $v up; then
             down $v; reply $n 1 "impossibile collegare $v a $parent"; return
           fi
-          if [ "$mode" = dhcp ]; then
-            ipconfig set $v DHCP
-            ip=""; i=0
-            while [ -z "$ip" ] && [ $i -lt 30 ]; do sleep 1; ip=$(ipconfig getifaddr $v); i=$((i+1)); done
-            if [ -z "$ip" ]; then
-              down $v; reply $n 4 "nessuna risposta dal DHCP della VLAN $tag in 30 secondi"; return
-            fi
-            m=$(ipconfig getoption $v subnet_mask)
-            # Keep the leased address but drop router and DNS: the VLAN must
-            # never take over the default route or the name servers.
-            ipconfig set $v MANUAL $ip $m
-            i=0
-            while ! ifconfig $v | grep -q "inet $ip " && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
-          elif ! ifconfig $v inet $addr netmask $mask; then
-            down $v; reply $n 1 "indirizzo non accettato"; return
-          fi
           made="$made $v"
-          # Not inside "$(...)": there the bash 3.2 behind sh brace-expands the
-          # comma in the awk program and splits it in two.
-          inet=$(ifconfig $v | awk "/inet /{print \$2, \$4; exit}")
-          reply $n 0 "$v $inet"
+          settle
+          # The address in the background: several VLANs wait for their DHCP
+          # together, and the agent keeps taking commands meanwhile. A VLAN
+          # left without an address is removed here (it stays in "made",
+          # which is harmless: removing it again does nothing).
+          (
+            if [ "$mode" = dhcp ]; then
+              ipconfig set $v DHCP
+              ip=""; i=0
+              while [ -z "$ip" ] && [ $i -lt 30 ]; do
+                sleep 1
+                # Taken down by another VLAN made on the port (see keep):
+                # up again, and ask again.
+                if ! isup $v; then ifconfig $v up; ipconfig set $v DHCP; fi
+                ip=$(ipconfig getifaddr $v); i=$((i+1))
+                # The address macOS gives itself when no DHCP answers.
+                case $ip in 169.254.*) ip="" ;; esac
+              done
+              if [ -z "$ip" ]; then
+                down $v; steady; reply $n 4 "nessuna risposta dal DHCP in 30 secondi"; exit
+              fi
+              m=$(ipconfig getoption $v subnet_mask)
+              # Keep the leased address but drop router and DNS: the VLAN must
+              # never take over the default route or the name servers.
+              ipconfig set $v MANUAL $ip $m
+              echo "$ip $m dhcp" > "$out/$v.addr"
+              mask=$m
+              i=0
+              while ! ifconfig $v | grep -q "inet $ip " && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
+            elif ifconfig $v inet $addr netmask $mask; then
+              echo "$addr $mask manual" > "$out/$v.addr"
+              ip=$addr
+            else
+              down $v; steady; reply $n 1 "indirizzo non accettato"; exit
+            fi
+            # The address as obtained, not read back from the interface: another
+            # VLAN made or removed meanwhile can take it away for a moment (see
+            # keep), which would answer without it.
+            set -- $(echo "$mask" | tr . " ")
+            reply $n 0 "$v $ip $(printf "0x%02x%02x%02x%02x" "$1" "$2" "$3" "$4")"
+          ) &
         }
 
         # down N INTERFACE: only one this agent made.
         remove() {
           case " $made " in
-            *" $2 "*) down $2; made=$(echo " $made " | sed "s/ $2 / /"); reply $1 0 "" ;;
+            *" $2 "*) down $2; settle; made=$(echo " $made " | sed "s/ $2 / /"); reply $1 0 "" ;;
             *) reply $1 2 "interfaccia sconosciuta" ;;
           esac
         }
@@ -260,7 +329,13 @@ final class VLANAgent {
         }
 
         n=1
+        tick=0
         while kill -0 $app 2>/dev/null && [ -d "$commands" ]; do
+          # Every 3 seconds: the VLAN interfaces can also go down with nobody
+          # asking (seen mid-scan, all at once), and nothing else brings them
+          # back.
+          tick=$((tick+1))
+          if [ $tick -ge 15 ]; then tick=0; keep; fi
           f="$commands/$n.cmd"
           if [ -f "$f" ] && [ ! -L "$f" ]; then
             read -r verb a b c d e < "$f"

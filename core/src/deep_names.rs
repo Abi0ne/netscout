@@ -191,11 +191,7 @@ async fn dns_names(
     for &server in servers {
         for &host in hosts {
             id = id.wrapping_add(1);
-            if socket
-                .send_to(&names::dns_ptr_query(host, id, true), (server, 53))
-                .await
-                .is_ok()
-            {
+            if names::send_udp(&socket, &names::dns_ptr_query(host, id, true), (server, 53)).await {
                 ids.insert((server, id), host);
             }
         }

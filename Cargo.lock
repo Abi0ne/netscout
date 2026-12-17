@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "netscout-core"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "ipnet",
  "libc",

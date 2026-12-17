@@ -26,7 +26,7 @@ final class ScanModel {
     }
     var profile: ScanProfile = .standard
     var errorMessage: String?
-    /// A tagged VLAN on the same cable, scanned along with `target`.
+    /// Tagged VLANs on the same cable, scanned along with `target`.
     let vlan = TaggedVLAN()
     /// The switch at the other end of the scan interface's cable.
     @ObservationIgnored private(set) lazy var linkedSwitch = LinkedSwitch(vlan: vlan)
@@ -46,9 +46,14 @@ final class ScanModel {
     /// Target and depth of the last scan started (what a saved profile records).
     private(set) var scannedTarget = ""
     private(set) var scannedProfile: ScanProfile = .standard
-    /// The tagged VLAN the last scan took in along with the target, if any:
-    /// its devices are then told apart by network (see `segment(of:)`).
-    private(set) var scannedVLAN: ScannedVLAN?
+    /// The tagged VLANs the last scan took in along with the target, if
+    /// any: their devices are then told apart by network (see `segment(of:)`).
+    private(set) var scannedVLANs: [ScannedVLAN] = []
+    /// The VLANs ticked that the running scan left out (no DHCP answer…),
+    /// told in `skippedNotice` when it ends.
+    private var skippedVLANs: [TaggedVLAN.Skipped] = []
+    /// The VLANs the last scan left out, shown once it ended.
+    var skippedNotice: String?
 
     /// Saved profiles, newest first.
     private(set) var profiles: [ProfileSummary] = []
@@ -228,19 +233,46 @@ final class ScanModel {
         }
         // The VLAN's interface first (it may ask for the password).
         errorMessage = nil
-        let others = networks.filter { $0.interface != vlan.active?.interface }
+        let made = Set(vlan.active.map(\.interface))
+        let others = networks.filter { !made.contains($0.interface) }
         isStarting = true
         starting = Task {
             defer { isStarting = false }
             do {
-                let active = try await vlan.prepare(networks: others)
+                let (active, skipped) = try await vlan.prepare(networks: others)
                 guard !Task.isCancelled else { return }
-                launchScan(trimmed, vlan: ScannedVLAN(active))
+                let (vlans, tooBig) = Self.fitting(active.compactMap(ScannedVLAN.init), with: trimmed)
+                launchScan(trimmed, vlans: vlans, skipped: (skipped + tooBig).sorted { $0.tag < $1.tag })
             } catch {
                 guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// The most addresses one scan takes (the engine's limit, a /16).
+    nonisolated static let maxAddresses = 65_536
+
+    /// The VLANs whose networks fit, in tag order, within `maxAddresses`
+    /// along with `target`; the rest are skipped.
+    nonisolated static func fitting(_ vlans: [ScannedVLAN], with target: String) -> ([ScannedVLAN], [TaggedVLAN.Skipped]) {
+        func size(_ net: IPv4Interface) -> Int { 1 << (32 - net.prefix) }
+        var left = maxAddresses - (IPv4Interface(target).map(size) ?? 1)
+        var kept: [ScannedVLAN] = []
+        var skipped: [TaggedVLAN.Skipped] = []
+        for vlan in vlans.sorted(by: { $0.tag < $1.tag }) {
+            let n = size(vlan.network)
+            if n <= left {
+                kept.append(vlan)
+                left -= n
+            } else {
+                skipped.append(TaggedVLAN.Skipped(
+                    tag: vlan.tag,
+                    reason: "la sua rete, \(vlan.network), è troppo grande per stare nella scansione insieme alle altre (al massimo \(maxAddresses) indirizzi in tutto)"
+                ))
+            }
+        }
+        return (kept, skipped)
     }
 
     /// Put the VLAN settings back as at launch: the option off, no tag,
@@ -250,9 +282,9 @@ final class ScanModel {
         vlan.reset()
     }
 
-    private func launchScan(_ trimmed: String, vlan: ScannedVLAN? = nil) {
+    private func launchScan(_ trimmed: String, vlans: [ScannedVLAN] = [], skipped: [TaggedVLAN.Skipped] = []) {
         guard let scanner, !isScanning else { return }
-        let targets = [trimmed] + (vlan.map { [$0.network.description] } ?? [])
+        let targets = [trimmed] + vlans.map(\.network.description)
         generation += 1
         let gen = generation
         pendingHosts = [:]
@@ -270,7 +302,9 @@ final class ScanModel {
         suggestedThisScan = false
         scannedTarget = targets.joined(separator: ", ")
         scannedProfile = profile
-        scannedVLAN = vlan
+        scannedVLANs = vlans
+        skippedVLANs = skipped
+        skippedNotice = nil
         // Every new scan starts from "Tutti", whatever was picked before.
         typeFilter = nil
         segmentFilter = nil
@@ -307,13 +341,10 @@ final class ScanModel {
         ScanSegment.of(host, vlans: scannedVLANs)
     }
 
-    /// The last scan's VLAN, as a list (none or one).
-    private var scannedVLANs: [ScannedVLAN] { scannedVLAN.map { [$0] } ?? [] }
-
     /// The networks of the last scan with a tagged VLAN, in the sidebar's
     /// order, with their devices; empty for a plain scan.
     var segments: [(segment: ScanSegment, hosts: [Host])] {
-        guard scannedVLAN != nil else { return [] }
+        guard !scannedVLANs.isEmpty else { return [] }
         return ScanSegment.groups(Array(hosts.values), vlans: scannedVLANs)
     }
 
@@ -322,7 +353,7 @@ final class ScanModel {
     func network(of segment: ScanSegment) -> String? {
         switch segment {
         case .native: Self.nativeTarget(scannedTarget)
-        case .vlan: scannedVLAN?.network.description
+        case .vlan(let tag): scannedVLANs.first { $0.tag == tag }?.network.description
         case .offSubnet: nil
         }
     }
@@ -337,14 +368,17 @@ final class ScanModel {
         pendingHosts = [:]
         isScanning = false
         deepScanning = []
+        skippedVLANs = []
     }
 
     /// Re-scan one host with the deep profile; its row is updated in place.
     func deepScan(ip: String) {
+        debugLog("deep scan of \(ip) asked (running: \(deepScanning.contains(ip)), scanner: \(scanner != nil))")
         guard let scanner, !deepScanning.contains(ip) else { return }
         deepScanning.insert(ip)
         let gen = generation
         let observer = ObserverBridge { [weak self] event in
+            debugLog("deep scan of \(ip): \(event)")
             guard let self, gen == self.generation else { return }
             switch event {
             case .host(let host):
@@ -376,6 +410,10 @@ final class ScanModel {
             flushHosts()
             summary = s
             isScanning = false
+            if !skippedVLANs.isEmpty {
+                skippedNotice = Self.skippedMessage(skippedVLANs)
+                skippedVLANs = []
+            }
             if let id = pendingComparisonID {
                 pendingComparisonID = nil
                 compareScan(withProfile: id)
@@ -448,7 +486,7 @@ extension ScanModel {
             // The notes shown with the scan go along with it.
             let notes = scanNotes
             if !notes.isEmpty { try profileStore.setNotes(id: saved.id, notes: notes) }
-            if let scannedVLAN { try profileStore.setVlans(id: saved.id, vlans: [scannedVLAN.profileVLAN]) }
+            if !scannedVLANs.isEmpty { try profileStore.setVlans(id: saved.id, vlans: scannedVLANs.map(\.profileVLAN)) }
             savedScanProfileID = saved.id
             refreshProfiles()
             return saved
@@ -509,12 +547,25 @@ extension ScanModel {
 
     /// The VLANs of `saved` this scan did not take in.
     func otherVLANs(of saved: SavedProfile) -> [ScannedVLAN] {
-        saved.vlans.compactMap(ScannedVLAN.init).filter { $0.tag != scannedVLAN?.tag }
+        let scanned = Set(scannedVLANs.map(\.tag))
+        return saved.vlans.compactMap(ScannedVLAN.init).filter { !scanned.contains($0.tag) }
     }
 
     /// `host` belongs to one of `vlans`.
     nonisolated static func isIn(_ vlans: [ScannedVLAN], _ host: Host) -> Bool {
         !host.offSubnet && vlans.contains { $0.network.contains(host.ip) }
+    }
+
+    /// "Non scansionate: VLAN 24 (nessuna risposta dal DHCP in 30 secondi)…"
+    nonisolated static func skippedMessage(_ skipped: [TaggedVLAN.Skipped]) -> String {
+        let lines = skipped.map { "VLAN \($0.tag): \($0.reason)." }
+        let head = skipped.count == 1
+            ? "Questa VLAN non è stata scansionata:"
+            : "Queste \(skipped.count) VLAN non sono state scansionate:"
+        let hint = skipped.contains { $0.reason.contains("DHCP") }
+            ? ["", "Senza DHCP non si sa quale indirizzo usare in una rete sconosciuta: per scansionarne una, spunta solo quella e dalle un indirizzo fisso."]
+            : []
+        return ([head] + lines + hint).joined(separator: "\n")
     }
 
     /// The target as written, without the VLAN networks after it.

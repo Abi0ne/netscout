@@ -71,6 +71,12 @@ const NAME_CONCURRENCY: usize = 32;
 const NAME_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long link-level discovery listens for answers.
 const LINK_TIMEOUT: Duration = Duration::from_secs(3);
+/// The most the names and the second look at silent ports may take, and the
+/// deep profile's names after them. Every step has its own deadlines; these
+/// only make sure a scan always ends, even if a network goes away under it
+/// (a VLAN interface taken down mid-scan left one waiting for good).
+const SECOND_LOOK_LIMIT: Duration = Duration::from_secs(60);
+const DEEP_NAMES_LIMIT: Duration = Duration::from_secs(120);
 
 /// Deadline of the second look at silent ports: long enough for TCP to
 /// retransmit the SYN once or twice (macOS: after ~1 s, then ~2 s).
@@ -289,14 +295,19 @@ pub async fn run(job: ScanJob, observer: Arc<dyn ScanObserver>, cancel: Cancella
             discover_link(job.link_discovery),
         )
     };
-    let Some((_, _, (link_found, local_nets))) = cancel.run_until_cancelled(second_look).await
+    let Some(looked) = cancel
+        .run_until_cancelled(tokio::time::timeout(SECOND_LOOK_LIMIT, second_look))
+        .await
     else {
         return;
     };
+    // Past the limit the scan goes on without what was still missing.
+    let (link_found, local_nets) = looked.map(|(_, _, link)| link).unwrap_or_default();
     let hints = attach_link(&ctx, &job.addrs, link_found, &local_nets);
     if job.deep {
         let names = deep_resolve_names(&ctx, &job.name_servers, Arc::clone(&sockets));
-        if cancel.run_until_cancelled(names).await.is_none() {
+        let limited = tokio::time::timeout(DEEP_NAMES_LIMIT, names);
+        if cancel.run_until_cancelled(limited).await.is_none() {
             return;
         }
     }
@@ -651,16 +662,15 @@ async fn reverse_dns(ips: &[Ipv4Addr]) -> HashMap<Ipv4Addr, String> {
     let limit = Arc::new(Semaphore::new(NAME_CONCURRENCY));
     let mut lookups = JoinSet::new();
     for &ip in ips {
-        let Ok(permit) = Arc::clone(&limit).acquire_owned().await else {
-            break;
-        };
+        let limit = Arc::clone(&limit);
         lookups.spawn(async move {
-            // The permit lives as long as the blocking call, so a lookup the
-            // resolver never answers still counts against the limit.
-            let lookup = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                names::reverse_lookup(ip)
-            });
+            let Ok(_permit) = limit.acquire_owned().await else {
+                return (ip, None);
+            };
+            // The permit goes when the lookup is abandoned, not when the
+            // resolver gives up: a resolver that never answers (an address
+            // whose network went away) must not hold the others back.
+            let lookup = tokio::task::spawn_blocking(move || names::reverse_lookup(ip));
             let name = tokio::time::timeout(NAME_TIMEOUT, lookup).await;
             (ip, name.ok().and_then(|r| r.ok()).flatten())
         });

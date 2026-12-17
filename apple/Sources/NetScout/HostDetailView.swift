@@ -12,18 +12,27 @@ struct HostDetailView: View {
     @AppStorage(MerlinLauncher.enabledKey) private var merlinEnabled = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                if offline { wakeSection }
-                if host.offSubnet && !offline { offSubnetSection }
-                noteSection
-                if !host.offSubnet { deepScanSection }
-                infoGrid
-                if !host.offSubnet { portsSection }
+        // The header stays put and only the rest scrolls. A scroll view that
+        // runs up to the top of the card, under the toolbar, gets no clicks
+        // on macOS 26 and later: the note field and the deep scan button did
+        // nothing.
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding([.horizontal, .top], 24)
+                .padding(.bottom, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if offline { wakeSection }
+                    if host.offSubnet && !offline { offSubnetSection }
+                    noteSection
+                    if !host.offSubnet { deepScanSection }
+                    infoGrid
+                    if !host.offSubnet { portsSection }
+                }
+                .padding([.horizontal, .bottom], 24)
+                .padding(.top, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .sheet(item: $connecting) { request in
             ConnectSheet(request: request)
@@ -35,6 +44,7 @@ struct HostDetailView: View {
         let running = model.deepScanning.contains(host.ip)
         return VStack(alignment: .leading, spacing: 6) {
             Button {
+                debugLog("deep scan button pressed: \(host.ip)")
                 model.deepScan(ip: host.ip)
             } label: {
                 if running {
@@ -238,3 +248,4 @@ struct HostDetailView: View {
         }
     }
 }
+
