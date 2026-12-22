@@ -172,9 +172,9 @@ impl Segment {
 
     pub fn icon(&self) -> &'static str {
         match self {
-            Segment::Native => "network-wired-symbolic",
+            Segment::Native => "netscout-globe-symbolic",
             Segment::Vlan(_) => "netscout-tag-symbolic",
-            Segment::OffSubnet => "network-wired-disconnected-symbolic",
+            Segment::OffSubnet => "netscout-cable-symbolic",
         }
     }
 

@@ -44,10 +44,10 @@ impl Window {
 
     /// The VLANs of `saved` this scan did not take in.
     pub(super) fn other_vlans(&self, saved: &SavedProfile) -> Vec<ScannedVlan> {
-        let scanned = self.scanned_vlan.get().map(|v| v.tag);
+        let scanned = self.scanned_vlans();
         segment::profile_vlans(&saved.vlans)
             .into_iter()
-            .filter(|v| Some(v.tag) != scanned)
+            .filter(|v| !scanned.iter().any(|s| s.tag == v.tag))
             .collect()
     }
 
@@ -123,7 +123,7 @@ impl Window {
                 "Nuovi dispositivi",
                 diff.added
                     .iter()
-                    .map(|h| host_row(h, "list-add-symbolic", "success", &[]))
+                    .map(|h| host_row(h, "netscout-plus-circle-fill-symbolic", "success", &[]))
                     .collect(),
             );
             group(
@@ -144,14 +144,14 @@ impl Window {
                 "Di nuovo accesi",
                 came_back
                     .iter()
-                    .map(|c| change_row(c, "system-shutdown-symbolic", "success"))
+                    .map(|c| change_row(c, "netscout-power-circle-fill-symbolic", "success"))
                     .collect(),
             );
             group(
                 "Stesso MAC, IP diverso",
                 moved
                     .iter()
-                    .map(|c| change_row(c, "view-dual-symbolic", "accent"))
+                    .map(|c| change_row(c, "netscout-swap-symbolic", "accent"))
                     .collect(),
             );
             group(
@@ -163,7 +163,7 @@ impl Window {
                             "Prima a questo indirizzo c'era un altro dispositivo, ora non trovato: {}",
                             host_line(&c.before)
                         );
-                        host_row(&c.after, "dialog-warning-symbolic", "warning", &[before])
+                        host_row(&c.after, "netscout-warning-fill-symbolic", "warning", &[before])
                     })
                     .collect(),
             );
@@ -171,13 +171,13 @@ impl Window {
                 "Altre modifiche",
                 other
                     .iter()
-                    .map(|c| change_row(c, "document-edit-symbolic", "warning"))
+                    .map(|c| change_row(c, "netscout-pencil-circle-fill-symbolic", "warning"))
                     .collect(),
             );
         } else {
             body.append(
                 &adw::StatusPage::builder()
-                    .icon_name("object-select-symbolic")
+                    .icon_name("netscout-check-circle-symbolic")
                     .title("Nessuna differenza")
                     .description("La rete è uguale a quella salvata nel profilo.")
                     .css_classes(["compact"])
@@ -394,7 +394,7 @@ fn host_row(host: &Host, mark: &str, tint: &str, notes: &[String]) -> adw::Actio
 }
 
 fn offline_row(host: &Host, notes: &[String], wake: detail::WakeFn) -> adw::ActionRow {
-    let row = host_row(host, "system-shutdown-symbolic", "error", notes);
+    let row = host_row(host, "netscout-power-circle-symbolic", "error", notes);
     row.add_suffix(&detail::wake_button(host, true, wake));
     row
 }

@@ -20,8 +20,21 @@ const ACK: u8 = 5;
 const NAK: u8 = 6;
 const MAGIC: [u8; 4] = [99, 130, 83, 99];
 
-/// Lease an address on `iface` within `wait`: the address and its prefix.
+/// Lease an address on `iface` within `wait`: the address and its prefix,
+/// or what went wrong, in words for the user.
 pub fn lease(iface: &str, wait: Duration) -> Result<(Ipv4Addr, u32), String> {
+    match ask(iface, wait) {
+        Ok(Some(lease)) => Ok(lease),
+        Ok(None) => Err(format!(
+            "nessuna risposta dal DHCP in {} secondi",
+            wait.as_secs()
+        )),
+        Err(e) => Err(format!("richiesta al DHCP non riuscita ({e})")),
+    }
+}
+
+/// `None`: no server gave an address in time.
+fn ask(iface: &str, wait: Duration) -> Result<Option<(Ipv4Addr, u32)>, String> {
     let mac = std::fs::read_to_string(format!("/sys/class/net/{iface}/address"))
         .ok()
         .and_then(|t| parse_mac(t.trim()))
@@ -46,14 +59,14 @@ pub fn lease(iface: &str, wait: Duration) -> Result<(Ipv4Addr, u32), String> {
             match socket.wait_for(xid, &mac, &[ACK, NAK], Duration::from_secs(3), deadline) {
                 Some(reply) if reply.kind == ACK => {
                     let mask = reply.mask.or(offer.mask).unwrap_or(Ipv4Addr::new(255, 255, 255, 0));
-                    return Ok((reply.address, u32::from(mask).count_ones()));
+                    return Ok(Some((reply.address, u32::from(mask).count_ones())));
                 }
                 Some(_) => break, // NAK: start again
                 None => {}
             }
         }
     }
-    Err("nessuna offerta".into())
+    Ok(None)
 }
 
 /// What a server answered.

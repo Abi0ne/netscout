@@ -24,6 +24,8 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 async-channel = "2"
 # Packet sockets and process control for the root helper (VLANs, switch).
 libc = "0.2"
+# GitHub's answer about the latest release.
+serde_json = "1"
 
 [profile.release]
 lto = "thin"

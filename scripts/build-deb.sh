@@ -38,7 +38,7 @@ Architecture: $ARCH
 Maintainer: Giulio Mancarella <giulio.mancarella@gmail.com>
 Section: net
 Priority: optional
-Depends: libc6, libgtk-4-1 (>= 4.16), libadwaita-1-0 (>= 1.7)
+Depends: libc6, libgtk-4-1 (>= 4.16), libadwaita-1-0 (>= 1.7), curl, ca-certificates
 Recommends: pkexec, iproute2
 Suggests: expect, openssh-client, telnet, remmina
 Homepage: https://github.com/Abi0ne/netscout

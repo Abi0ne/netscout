@@ -38,9 +38,10 @@ use netscout_core::{
     ScanProfile, Scanner, Summary,
 };
 
+use crate::updates::Updater;
 use crate::segment::{self, ScannedVlan, Segment};
 use crate::table::{self, FilterState, Row, Table};
-use crate::vlan::{self, LinkedSwitch, TaggedVlan};
+use crate::vlan::{self, LinkedSwitch, Skipped, TaggedVlan};
 use crate::{debug_log, detail, labels};
 
 /// Below this sidebar height the scan controls take two rows.
@@ -205,13 +206,15 @@ pub struct Window {
     /// interfaces can be on the same network (Wi-Fi and Ethernet in the
     /// office), so the target alone does not say which one was chosen.
     interface: RefCell<Option<String>>,
-    /// A tagged VLAN on the same cable, scanned along with the target.
+    /// Tagged VLANs on the same cable, scanned along with the target.
     vlan: Rc<TaggedVlan>,
     /// The switch at the other end of the scan interface's cable.
     linked_switch: Rc<LinkedSwitch>,
     generation: Cell<u64>,
     scanning: Cell<bool>,
-    /// Activating the VLAN before the scan starts (it can be stopped).
+    /// Set once, right after the window is made.
+    updater: std::cell::OnceCell<Rc<Updater>>,
+    /// Activating the VLANs before the scan starts (it can be stopped).
     starting: Cell<bool>,
     /// Bumped to drop an activation in progress.
     start_serial: Cell<u64>,
@@ -220,9 +223,12 @@ pub struct Window {
     /// Target and depth of the last scan started (what a saved profile records).
     scanned_target: RefCell<String>,
     scanned_profile: Cell<ScanProfile>,
-    /// The tagged VLAN the last scan took in along with the target, if any:
-    /// its devices are then told apart by network.
-    scanned_vlan: Cell<Option<ScannedVlan>>,
+    /// The tagged VLANs the last scan took in along with the target, if any:
+    /// their devices are then told apart by network.
+    scanned_vlans: RefCell<Vec<ScannedVlan>>,
+    /// The VLANs ticked that the running scan left out (no DHCP answer…),
+    /// told in a dialog when it ends.
+    skipped_vlans: RefCell<Vec<Skipped>>,
     /// IPs with a deep single-host scan in flight.
     deep_scanning: RefCell<HashSet<String>>,
     pending: RefCell<HashMap<String, Host>>,
@@ -256,10 +262,10 @@ pub struct Window {
     /// Set while the window itself moves the target/dropdown, so their change
     /// handlers don't echo the update back.
     syncing_target: Cell<bool>,
-    /// The VLAN menu's entries, as shown.
-    vlan_choices: RefCell<Vec<vlan_ui::Choice>>,
+    /// The VLAN list's rows, as shown.
+    vlan_rows: RefCell<Vec<(u16, gtk::CheckButton)>>,
     /// Set while the VLAN options are brought up to date.
-    syncing_vlan: Cell<bool>,
+    syncing_vlan: Rc<Cell<bool>>,
     /// Open the switch's popover again when its answer comes (it closed
     /// while the password was asked).
     switch_reopen: Cell<bool>,
@@ -331,12 +337,12 @@ impl Window {
             .width_chars(26)
             .build();
         let profile_compare = gtk::Button::builder()
-            .icon_name("view-dual-symbolic")
+            .icon_name("netscout-compare-symbolic")
             .tooltip_text("Confronta con la scansione corrente")
             .build();
         let export_menu = export_menu_button();
         let import_button = gtk::Button::builder()
-            .icon_name("document-open-symbolic")
+            .icon_name("netscout-import-symbolic")
             .tooltip_text("Importa CSV: ricrea i profili da un file CSV esportato da NetScout, con note e VLAN")
             .action_name("win.import-csv")
             .build();
@@ -393,7 +399,7 @@ impl Window {
             .hexpand(true)
             .build();
         let detail_toggle = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-right-symbolic")
+            .icon_name("netscout-sidebar-right-symbolic")
             .tooltip_text("Mostra o nascondi la scheda del dispositivo")
             .build();
         detail_split
@@ -408,7 +414,7 @@ impl Window {
         trailing.append(&detail_toggle);
         trailing.append(&switch.button);
         let sidebar_toggle = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
+            .icon_name("netscout-sidebar-left-symbolic")
             .tooltip_text("Mostra o nascondi la barra laterale")
             .build();
         main_split
@@ -421,6 +427,7 @@ impl Window {
         notice.add_css_class("accent");
         notice.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let status = build_status_bar(&notice);
+        let status_bar = status.clone();
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_bottom_bar(&status);
@@ -508,6 +515,7 @@ impl Window {
 
         let profiles_dir = glib::user_data_dir().join("NetScout").join("Profiles");
         let profile_store = open_profile_store(profiles_dir.to_string_lossy().into_owned());
+        vlan::clean_leftovers();
         let vlan = TaggedVlan::new();
         let linked_switch = LinkedSwitch::new(vlan.clone());
         let this = Rc::new(Self {
@@ -524,12 +532,14 @@ impl Window {
             linked_switch,
             generation: Cell::new(0),
             scanning: Cell::new(false),
+            updater: std::cell::OnceCell::new(),
             starting: Cell::new(false),
             start_serial: Cell::new(0),
             finished: Cell::new(false),
             scanned_target: RefCell::new(String::new()),
             scanned_profile: Cell::new(ScanProfile::Standard),
-            scanned_vlan: Cell::new(None),
+            scanned_vlans: RefCell::new(Vec::new()),
+            skipped_vlans: RefCell::new(Vec::new()),
             deep_scanning: RefCell::new(HashSet::new()),
             pending: RefCell::new(HashMap::new()),
             flush_scheduled: Cell::new(false),
@@ -547,8 +557,8 @@ impl Window {
             suggested: Cell::new(false),
             pending_compare: RefCell::new(None),
             syncing_target: Cell::new(false),
-            vlan_choices: RefCell::new(Vec::new()),
-            syncing_vlan: Cell::new(false),
+            vlan_rows: RefCell::new(Vec::new()),
+            syncing_vlan: Rc::new(Cell::new(false)),
             switch_reopen: Cell::new(false),
             quiet_selection: Cell::new(false),
             notice_serial: Cell::new(0),
@@ -591,7 +601,41 @@ impl Window {
         this.update_scan_ui();
         this.update_vlan_ui();
         this.update_notes_section();
+        this.start_updater(&status_bar);
         this
+    }
+
+    fn start_updater(self: &Rc<Self>, status_bar: &gtk::Box) {
+        let (busy, close) = (Rc::downgrade(self), Rc::downgrade(self));
+        let updater = Updater::new(
+            Box::new(move || {
+                busy.upgrade().is_some_and(|this| {
+                    this.scanning.get()
+                        || this.starting.get()
+                        || !this.deep_scanning.borrow().is_empty()
+                        || this
+                            .window
+                            .visible_dialog()
+                            .is_some_and(|d| !d.is::<adw::PreferencesDialog>())
+                })
+            }),
+            Box::new(move || {
+                if let Some(this) = close.upgrade() {
+                    // With a dialog open, closing would only close that.
+                    if let Some(dialog) = this.window.visible_dialog() {
+                        dialog.force_close();
+                    }
+                    this.window.close();
+                }
+            }),
+        );
+        status_bar.append(&crate::updates::status_widget(&updater));
+        updater.run_periodic_checks();
+        let _ = self.updater.set(updater);
+    }
+
+    fn updater(&self) -> &Rc<Updater> {
+        self.updater.get().expect("set in new()")
     }
 
     /// `netscout --deep`: the deep profile.
@@ -892,7 +936,20 @@ impl Window {
         add(
             "preferences",
             &["<Ctrl>comma"],
-            Box::new(|this| crate::settings::show(&this.window)),
+            Box::new(|this| {
+                let weak = Rc::downgrade(this);
+                // The card's buttons follow the Merlin setting.
+                crate::settings::show(&this.window, this.updater(), move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.show_detail();
+                    }
+                });
+            }),
+        );
+        add(
+            "check-updates",
+            &[],
+            Box::new(|this| this.updater().check_now()),
         );
         add(
             "export-selected",
@@ -1202,16 +1259,21 @@ impl Window {
             return;
         }
         if !self.vlan.is_on() {
-            self.launch_scan(target, None);
+            self.launch_scan(target, Vec::new(), Vec::new());
             return;
         }
-        // The VLAN's interface first (it may ask for the password).
-        let active = self.vlan.active().map(|a| a.interface);
+        // Tags written but not added yet (Enter not pressed) count too.
+        if !self.vlan.add_typed_tags() {
+            self.show_error(&self.vlan.typed_problem().unwrap_or_default());
+            return;
+        }
+        // The VLANs' interfaces first (it may ask for the password).
+        let made: Vec<String> = self.vlan.active().into_iter().map(|a| a.interface).collect();
         let others: Vec<NetworkInfo> = self
             .networks
             .borrow()
             .iter()
-            .filter(|n| Some(&n.interface) != active.as_ref())
+            .filter(|n| !made.contains(&n.interface))
             .cloned()
             .collect();
         let serial = self.start_serial.get() + 1;
@@ -1227,13 +1289,19 @@ impl Window {
             }
             this.starting.set(false);
             match result {
-                Ok(active) => this.launch_scan(
-                    target,
-                    Some(ScannedVlan {
-                        tag: active.settings.tag,
-                        network: active.cidr,
-                    }),
-                ),
+                Ok((active, mut skipped)) => {
+                    let vlans = active
+                        .iter()
+                        .map(|a| ScannedVlan {
+                            tag: a.settings.tag,
+                            network: a.cidr,
+                        })
+                        .collect();
+                    let (vlans, too_big) = vlan::fitting(vlans, &target);
+                    skipped.extend(too_big);
+                    skipped.sort_by_key(|s| s.tag);
+                    this.launch_scan(target, vlans, skipped);
+                }
                 Err(e) => {
                     this.update_scan_ui();
                     this.show_error(&e.message());
@@ -1242,21 +1310,26 @@ impl Window {
         });
     }
 
-    /// Put the VLAN settings back as at launch: the option off, no tag, DHCP,
-    /// and the VLAN interface removed.
+    /// Put the VLAN settings back as at launch: the option off, no tags,
+    /// DHCP, and the VLAN interfaces removed.
     fn reset_vlan(&self) {
         if !self.scanning.get() && !self.starting.get() {
             self.vlan.reset();
         }
     }
 
-    fn launch_scan(self: &Rc<Self>, target: String, vlan: Option<ScannedVlan>) {
+    fn launch_scan(
+        self: &Rc<Self>,
+        target: String,
+        vlans: Vec<ScannedVlan>,
+        skipped: Vec<Skipped>,
+    ) {
         let Some(scanner) = &self.scanner else { return };
         if self.scanning.get() {
             return;
         }
         let targets: Vec<String> = std::iter::once(target.clone())
-            .chain(vlan.map(|v| v.network.to_string()))
+            .chain(vlans.iter().map(|v| v.network.to_string()))
             .collect();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
@@ -1267,10 +1340,11 @@ impl Window {
             let mut f = self.filter_state.borrow_mut();
             f.device_type = None;
             f.segment = None;
-            f.vlans = vlan.into_iter().collect();
+            f.vlans = vlans.clone();
         }
-        self.scanned_vlan.set(vlan);
-        self.table.set_network_column(vlan.is_some());
+        self.table.set_network_column(!vlans.is_empty());
+        *self.scanned_vlans.borrow_mut() = vlans;
+        *self.skipped_vlans.borrow_mut() = skipped;
         self.finished.set(false);
         *self.recognized.borrow_mut() = None;
         self.recognition_basis.set(-1);
@@ -1312,7 +1386,8 @@ impl Window {
     }
 
     fn cancel(self: &Rc<Self>) {
-        // Still activating the VLAN: the scan will not start.
+        self.skipped_vlans.borrow_mut().clear();
+        // Still activating the VLANs: the scan will not start.
         self.start_serial.set(self.start_serial.get() + 1);
         self.starting.set(false);
         if let Some(scanner) = &self.scanner {
@@ -1375,9 +1450,23 @@ impl Window {
                     self.compare_with(&id);
                 }
                 self.update_recognized();
+                let skipped = self.skipped_vlans.take();
+                if !skipped.is_empty() {
+                    self.show_skipped(&skipped);
+                }
             }
             (_, Event::Error(message)) => self.show_error(&message),
         }
+    }
+
+    /// The VLANs the scan just ended left out, and why.
+    fn show_skipped(&self, skipped: &[Skipped]) {
+        let dialog =
+            adw::AlertDialog::new(Some("VLAN saltate"), Some(&vlan::skipped_message(skipped)));
+        dialog.add_response("ok", "OK");
+        dialog.set_default_response(Some("ok"));
+        dialog.set_close_response("ok");
+        dialog.present(Some(&self.window));
     }
 
     fn enqueue(self: &Rc<Self>, host: Host) {
@@ -1485,7 +1574,7 @@ impl Window {
                 }
                 b.set_child(Some(
                     &adw::ButtonContent::builder()
-                        .icon_name("object-select-symbolic")
+                        .icon_name("netscout-check-circle-fill-symbolic")
                         .label(text)
                         .can_shrink(true)
                         .build(),
@@ -1620,9 +1709,9 @@ impl Window {
     // Networks of a scan with a tagged VLAN
     // -----------------------------------------------------------------------
 
-    /// The last scan's VLAN, as a list (none or one).
+    /// The last scan's VLANs, by tag.
     fn scanned_vlans(&self) -> Vec<ScannedVlan> {
-        self.scanned_vlan.get().into_iter().collect()
+        self.scanned_vlans.borrow().clone()
     }
 
     /// The network a sidebar heading names: the target as written for the
@@ -1630,7 +1719,12 @@ impl Window {
     fn network_of(&self, segment: Segment) -> Option<String> {
         match segment {
             Segment::Native => Some(segment::native_target(&self.scanned_target.borrow())),
-            Segment::Vlan(_) => self.scanned_vlan.get().map(|v| v.network.to_string()),
+            Segment::Vlan(tag) => self
+                .scanned_vlans
+                .borrow()
+                .iter()
+                .find(|v| v.tag == tag)
+                .map(|v| v.network.to_string()),
             Segment::OffSubnet => None,
         }
     }
@@ -1733,9 +1827,9 @@ impl Window {
         let closing = !running && self.vlan.is_preparing();
         let b = &self.w.scan_button;
         let icon = if running {
-            "media-playback-stop-symbolic"
+            "netscout-stop-symbolic"
         } else {
-            "media-playback-start-symbolic"
+            "netscout-play-symbolic"
         };
         let label = if self.starting.get() {
             "Ferma attivazione VLAN"
@@ -1763,11 +1857,11 @@ impl Window {
             b.add_css_class("pill");
         }
         b.set_tooltip_text(Some(if self.starting.get() {
-            "Interrompi l'attivazione della VLAN: la scansione non parte"
+            "Interrompi l'attivazione delle VLAN: la scansione non parte"
         } else if running {
             "Ferma la scansione (Ctrl+R)"
         } else if closing {
-            "Attendi la chiusura dell'attivazione della VLAN"
+            "Attendi la chiusura dell'attivazione delle VLAN"
         } else {
             "Avvia la scansione (Ctrl+R)"
         }));
@@ -1790,12 +1884,14 @@ impl Window {
         // at launch.
         let r = &self.w.reset_button;
         r.set_visible(
-            !running && !closing && (self.vlan.is_available() || self.vlan.active().is_some()),
+            !running && !closing && (self.vlan.is_available() || !self.vlan.active().is_empty()),
         );
         r.set_sensitive(self.vlan.can_reset());
-        r.set_tooltip_text(Some(&match self.vlan.active() {
-            Some(a) => format!("Reset VLAN: toglie «Abilita VLAN scan», azzera le impostazioni VLAN e rimuove l'interfaccia {} dal computer", a.interface),
-            None => "Reset VLAN: toglie «Abilita VLAN scan» e azzera le impostazioni VLAN".into(),
+        let made: Vec<String> = self.vlan.active().into_iter().map(|a| a.interface).collect();
+        r.set_tooltip_text(Some(&if made.is_empty() {
+            "Reset VLAN: toglie «Abilita VLAN scan» e azzera le impostazioni VLAN".into()
+        } else {
+            format!("Reset VLAN: toglie «Abilita VLAN scan», azzera le impostazioni VLAN e rimuove dal computer {}", made.join(", "))
         }));
         self.update_content_page();
         self.update_result_section();
@@ -1887,7 +1983,7 @@ impl Window {
         n.group.set_visible(!self.live_hosts().is_empty());
         match self.scan_notes_profile() {
             Some(profile) => {
-                n.icon.set_icon_name(Some("document-edit-symbolic"));
+                n.icon.set_icon_name(Some("netscout-pencil-symbolic"));
                 n.icon.add_css_class("accent");
                 n.title.set_visible(true);
                 n.title.set_text(&format!("Nel profilo «{}»", profile.name));
@@ -1902,7 +1998,7 @@ impl Window {
                     .set_visible(self.note_drafts.borrow().contains_key(&profile.id));
             }
             None => {
-                n.icon.set_icon_name(Some("action-unavailable-symbolic"));
+                n.icon.set_icon_name(Some("netscout-pencil-slash-symbolic"));
                 n.icon.remove_css_class("accent");
                 n.title.set_visible(false);
                 n.hint.set_text(if self.has_finished_scan() {
@@ -2006,7 +2102,7 @@ impl Window {
             let f = self.filter_state.borrow();
             (f.segment, f.device_type)
         };
-        let all = type_row("Tutti", "view-grid-symbolic", live.len() as u32, None, None);
+        let all = type_row("Tutti", "netscout-grid-symbolic", live.len() as u32, None, None);
         list.append(&all);
         if cur_type.is_none() && cur_segment.is_none() {
             list.select_row(Some(&all));
@@ -2145,6 +2241,7 @@ impl Window {
         };
         let weak = Rc::downgrade(self);
         let weak2 = weak.clone();
+        let weak3 = weak.clone();
         detail::Actions {
             deep_scan: call(|this, ip| this.deep_scan(ip)),
             open_url: call(|this, url| this.open_url(url)),
@@ -2156,6 +2253,13 @@ impl Window {
             connect: Box::new(move |host, kind, port| {
                 if let Some(this) = weak2.upgrade() {
                     this.connect_remote(host, kind, port);
+                }
+            }),
+            merlin: Box::new(move |host, kind| {
+                let Some(this) = weak3.upgrade() else { return };
+                let context = WidgetExt::display(&this.window).app_launch_context();
+                if let Err(e) = crate::merlin::open(kind, &host.ip, Some(context.upcast_ref())) {
+                    this.show_error(&e);
                 }
             }),
         }
@@ -2243,7 +2347,7 @@ fn build_sidebar() -> (gtk::Widget, SidebarWidgets) {
 
     // Where the scan's notes go, and the notes not saved yet.
     let notes_group = section("Note");
-    let icon = gtk::Image::from_icon_name("document-edit-symbolic");
+    let icon = gtk::Image::from_icon_name("netscout-pencil-symbolic");
     icon.set_valign(gtk::Align::Start);
     let notes_title = gtk::Label::new(None);
     notes_title.set_xalign(0.0);
@@ -2282,7 +2386,7 @@ fn build_sidebar() -> (gtk::Widget, SidebarWidgets) {
     let save = gtk::Button::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("document-save-symbolic")
+                .icon_name("netscout-import-symbolic")
                 .label("Salva come profilo…")
                 .build(),
         )
@@ -2293,7 +2397,7 @@ fn build_sidebar() -> (gtk::Widget, SidebarWidgets) {
     let compare_menu = gtk::MenuButton::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("view-dual-symbolic")
+                .icon_name("netscout-compare-symbolic")
                 .label("Confronta con profilo")
                 .build(),
         )
@@ -2337,7 +2441,7 @@ fn build_sidebar() -> (gtk::Widget, SidebarWidgets) {
     ));
     // On two rows, the interface is chosen from a menu beside the target.
     let net_menu = gtk::MenuButton::builder()
-        .icon_name("network-wired-symbolic")
+        .icon_name("netscout-globe-symbolic")
         .tooltip_text("Scegli l'interfaccia di rete")
         .visible(false)
         .build();
@@ -2365,7 +2469,7 @@ fn build_sidebar() -> (gtk::Widget, SidebarWidgets) {
     scan_button.add_css_class("pill");
     scan_button.set_hexpand(true);
     scan_button.set_tooltip_text(Some("Avvia o ferma la scansione (Ctrl+R)"));
-    let reset_button = gtk::Button::from_icon_name("edit-undo-symbolic");
+    let reset_button = gtk::Button::from_icon_name("netscout-reset-symbolic");
     reset_button.add_css_class("circular");
     reset_button.set_valign(gtk::Align::Center);
     reset_button.set_visible(false);
@@ -2459,12 +2563,12 @@ fn build_tabs() -> (gtk::Box, gtk::ToggleButton, gtk::ToggleButton) {
     };
     let scan = tab(
         "Scansione",
-        "network-transmit-receive-symbolic",
+        "netscout-radiowaves-symbolic",
         "Scansione (Ctrl+1)",
     );
     let profiles = tab(
         "Profili salvati",
-        "document-save-symbolic",
+        "netscout-archivebox-symbolic",
         "Profili salvati (Ctrl+2)",
     );
     profiles.set_group(Some(&scan));
@@ -2617,7 +2721,7 @@ fn build_content(table: &Table) -> (gtk::Widget, ContentWidgets) {
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
 
     let empty = adw::StatusPage::builder()
-        .icon_name("network-transmit-receive-symbolic")
+        .icon_name("netscout-radiowaves-symbolic")
         .title("Nessuna scansione")
         .description("Scegli la rete e premi Avvia (Ctrl+R).")
         .build();
@@ -2630,7 +2734,7 @@ fn build_content(table: &Table) -> (gtk::Widget, ContentWidgets) {
     stack.add_named(&spinner, Some("scanning"));
 
     let no_results = adw::StatusPage::builder()
-        .icon_name("edit-find-symbolic")
+        .icon_name("netscout-search-symbolic")
         .title("Nessun risultato")
         .build();
     stack.add_named(&no_results, Some("no-results"));
@@ -2641,7 +2745,7 @@ fn build_content(table: &Table) -> (gtk::Widget, ContentWidgets) {
     (stack.clone().upcast(), ContentWidgets { stack, no_results })
 }
 
-fn build_status_bar(notice: &gtk::Label) -> gtk::Widget {
+fn build_status_bar(notice: &gtk::Label) -> gtk::Box {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     bar.add_css_class("status-bar");
     let version = gtk::Label::new(Some(&format!("NetScout {}", netscout_core::VERSION)));
@@ -2652,13 +2756,14 @@ fn build_status_bar(notice: &gtk::Label) -> gtk::Widget {
     notice.add_css_class("caption");
     notice.set_visible(false);
     bar.append(notice);
-    bar.upcast()
+    bar
 }
 
 fn main_menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     let prefs = gio::Menu::new();
     prefs.append(Some("Preferenze"), Some("win.preferences"));
+    prefs.append(Some("Controlla aggiornamenti"), Some("win.check-updates"));
     menu.append_section(None, &prefs);
     let section = gio::Menu::new();
     section.append(Some("Guida di NetScout"), Some("win.help"));
@@ -2668,7 +2773,7 @@ fn main_menu_button() -> gtk::MenuButton {
     quit.append(Some("Esci"), Some("app.quit"));
     menu.append_section(None, &quit);
     gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
+        .icon_name("netscout-menu-symbolic")
         .menu_model(&menu)
         .primary(true)
         .tooltip_text("Menu principale")
@@ -2679,7 +2784,7 @@ fn main_menu_button() -> gtk::MenuButton {
 /// (`rebuild_export_menu`).
 fn export_menu_button() -> gtk::MenuButton {
     gtk::MenuButton::builder()
-        .icon_name("document-save-as-symbolic")
+        .icon_name("netscout-export-symbolic")
         .tooltip_text("Esporta i profili salvati in un file CSV, con le note")
         .build()
 }

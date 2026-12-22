@@ -36,7 +36,7 @@ Every [release](https://github.com/Abi0ne/netscout/releases/latest) carries:
 | `core/` | Rust library crate `netscout-core`. Owns its own tokio runtime; streams results through the `ScanObserver` callback interface; cancellable; no root. |
 | `core/src/platform/` | `trait PlatformNet` + per-OS impls selected by `cfg(target_os)`. |
 | `apple/` | SwiftUI macOS app (SwiftPM, no Xcode project). Links `core` as an arm64 static library. See `apple/README.md`. |
-| `scripts/` | `generate-bindings.sh`, `build-app.sh`, `build-deb.sh`, `release.sh`, `make-icon.sh`, `update-oui.sh` (refreshes `core/data/oui.tsv`, the embedded MAC-vendor table). |
+| `scripts/` | `generate-bindings.sh`, `build-app.sh`, `build-deb.sh`, `release.sh`, `make-icon.sh`, `make-symbols.py` (the Linux app's symbolic icons), `update-oui.sh` (refreshes `core/data/oui.tsv`, the embedded MAC-vendor table). |
 | `linux/` | GTK4 / libadwaita app (separate Cargo project, not a workspace member, so the core builds where GTK is missing). Links `core` as a Rust crate. See `linux/README.md`. |
 | `android/` | Placeholder for the later Kotlin port. |
 

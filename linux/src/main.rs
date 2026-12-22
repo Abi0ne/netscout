@@ -3,18 +3,23 @@
 //! `netscout --scan [--deep]` starts scanning the default network right away
 //! (handy for testing); `NETSCOUT_DEBUG=1` logs diagnostics on stderr.
 //! `netscout --agent …` is the root helper for tagged VLANs and the linked
-//! switch, started by the app itself through pkexec (see `agent`).
+//! switch, started by the app itself through pkexec (see `agent`);
+//! `netscout --install-update …` the one that installs a new version (see
+//! `updates`).
 
 mod agent;
 mod config;
 mod detail;
 mod dhcp;
 mod help;
+mod icons;
 mod labels;
+mod merlin;
 mod segment;
 mod settings;
 mod table;
 mod terminal;
+mod updates;
 mod vlan;
 mod window;
 
@@ -27,6 +32,9 @@ fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--agent") {
         return glib::ExitCode::from(agent::main(&args[2..]) as u8);
+    }
+    if args.get(1).map(String::as_str) == Some("--install-update") {
+        return glib::ExitCode::from(updates::helper_main(&args[2..]));
     }
     let scan_now = args.iter().any(|a| a == "--scan");
     let deep = args.iter().any(|a| a == "--deep");
@@ -72,34 +80,16 @@ fn main() -> glib::ExitCode {
     });
     app.set_accels_for_action("window.close", &["<Ctrl>w"]);
     // GTK would reject our own flags (`--scan`); they are parsed above.
-    app.run_with_args(&std::env::args().take(1).collect::<Vec<_>>())
-}
-
-/// The app's own symbolic icons (the VLAN tag), where the icon theme finds
-/// them: written to the cache folder, as there is no resource bundle.
-fn install_icons(display: &gdk::Display) {
-    const ICONS: [(&str, &str); 1] = [(
-        "netscout-tag-symbolic.svg",
-        include_str!("../data/icons/symbolic/netscout-tag-symbolic.svg"),
-    )];
-    let dir = glib::user_cache_dir().join("netscout").join("icons");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    for (name, svg) in ICONS {
-        let path = dir.join(name);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(svg) {
-            let _ = std::fs::write(&path, svg);
-        }
-    }
-    gtk::IconTheme::for_display(display).add_search_path(&dir);
+    let code = app.run_with_args(&std::env::args().take(1).collect::<Vec<_>>());
+    updates::restart_if_wanted();
+    code
 }
 
 fn load_css() {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(include_str!("style.css"));
     if let Some(display) = gdk::Display::default() {
-        install_icons(&display);
+        icons::install(&display);
         gtk::style_context_add_provider_for_display(
             &display,
             &provider,

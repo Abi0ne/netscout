@@ -1,6 +1,6 @@
 //! "Abilita VLAN scan" in the scan panel (shown only when the scan's
-//! interface can carry VLANs): the VLANs heard on the cable, the tag, and how
-//! the computer gets an address in the VLAN. On two rows (short window) the
+//! interface can carry VLANs): the VLANs heard on the cable, to tick, and
+//! how the computer gets an address in them. On two rows (short window) the
 //! options open from a button beside the target.
 
 use std::rc::Rc;
@@ -10,30 +10,32 @@ use adw::prelude::*;
 use super::Window;
 use crate::vlan::{Addressing, LISTEN_SECONDS};
 
-/// An entry of the VLAN menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Choice {
-    /// Nothing chosen yet (the menu's first line, a hint).
-    Nothing,
-    Tag(String),
-    /// "Altro…": the tag is written by hand.
-    Other,
-}
+/// The list of VLANs scrolls past this height (five rows, about), and so
+/// does the status (four lines): the devices found need room above them.
+const LIST_HEIGHT: i32 = 132;
+const STATUS_HEIGHT: i32 = 64;
+const STATUS_LINES: usize = 4;
 
 pub struct VlanWidgets {
     /// Every option, moved between the panel and the compact popover.
     container: gtk::Box,
     enable: gtk::CheckButton,
     options: gtk::Box,
-    choice: gtk::DropDown,
-    choice_model: gtk::StringList,
+    title: gtk::Label,
+    all: gtk::Button,
+    /// A checkbox per VLAN heard or ticked.
+    list: gtk::Box,
+    list_scroll: gtk::ScrolledWindow,
     refresh: gtk::Button,
     spinner: adw::Spinner,
     tag_entry: gtk::Entry,
     addressing: adw::ToggleGroup,
     address_entry: gtk::Entry,
+    /// Said in place of the address with more than one VLAN.
+    dhcp_note: gtk::Label,
     status_icon: gtk::Image,
     status: gtk::Label,
+    status_scroll: gtk::ScrolledWindow,
     deactivate: gtk::Button,
     /// Where the options sit in the full panel.
     pub full_slot: gtk::Box,
@@ -51,28 +53,43 @@ impl VlanWidgets {
 pub fn build() -> VlanWidgets {
     let enable = gtk::CheckButton::with_label("Abilita VLAN scan");
 
-    let choice_model = gtk::StringList::new(&[]);
-    let choice = gtk::DropDown::new(Some(choice_model.clone()), None::<gtk::Expression>);
-    choice.set_hexpand(true);
-    choice.set_tooltip_text(Some(
-        "Le VLAN sentite sul cavo, con la rete e i dispositivi visti in ciascuna; Altro… per scrivere il tag",
+    let title = gtk::Label::new(None);
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.add_css_class("caption");
+    title.add_css_class("dim-label");
+    let all = gtk::Button::with_label("Tutte");
+    all.add_css_class("flat");
+    all.add_css_class("small-button");
+    all.set_valign(gtk::Align::Center);
+    all.set_tooltip_text(Some(
+        "Spunta tutte le VLAN sentite sul cavo, o togli tutte le spunte",
     ));
-    let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+    let refresh = gtk::Button::from_icon_name("netscout-refresh-symbolic");
     refresh.add_css_class("flat");
     refresh.set_tooltip_text(Some(&format!(
         "Ascolta di nuovo il cavo per {LISTEN_SECONDS} secondi"
     )));
     let spinner = adw::Spinner::new();
     spinner.set_visible(false);
-    let menu_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    menu_row.append(&choice);
-    menu_row.append(&spinner);
-    menu_row.append(&refresh);
+    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    title_row.append(&title);
+    title_row.append(&all);
+    title_row.append(&spinner);
+    title_row.append(&refresh);
+
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let list_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(LIST_HEIGHT)
+        .child(&list)
+        .build();
 
     let tag_entry = gtk::Entry::builder()
-        .placeholder_text("Tag (1–4094)")
-        .tooltip_text("ID della VLAN (1–4094)")
-        .input_purpose(gtk::InputPurpose::Digits)
+        .placeholder_text("Aggiungi tag (es. 24, 78)")
+        .tooltip_text("ID di VLAN non sentite sul cavo (1–4094), separati da virgole; Invio per aggiungerle spuntate")
         .build();
     let addressing = adw::ToggleGroup::builder().homogeneous(true).build();
     addressing.add(adw::Toggle::builder().label("DHCP").name("dhcp").build());
@@ -86,7 +103,13 @@ pub fn build() -> VlanWidgets {
         .tooltip_text("Un indirizzo libero nella VLAN, con il prefisso della sua rete")
         .build();
 
-    let status_icon = gtk::Image::from_icon_name("object-select-symbolic");
+    let dhcp_note = gtk::Label::new(Some("Con più VLAN l'indirizzo arriva dal DHCP di ciascuna: quelle senza DHCP vengono saltate e segnalate a fine scansione."));
+    dhcp_note.set_xalign(0.0);
+    dhcp_note.set_wrap(true);
+    dhcp_note.add_css_class("caption");
+    dhcp_note.add_css_class("dim-label");
+
+    let status_icon = gtk::Image::from_icon_name("netscout-check-circle-fill-symbolic");
     status_icon.add_css_class("success");
     status_icon.set_valign(gtk::Align::Start);
     let status = gtk::Label::new(None);
@@ -99,19 +122,26 @@ pub fn build() -> VlanWidgets {
     let deactivate = gtk::Button::with_label("Disattiva");
     deactivate.add_css_class("flat");
     deactivate.add_css_class("small-button");
-    deactivate.set_valign(gtk::Align::Start);
-    deactivate.set_tooltip_text(Some("Rimuovi l'interfaccia VLAN dal computer"));
+    deactivate.set_halign(gtk::Align::Start);
     let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     status_row.append(&status_icon);
-    status_row.append(&status);
-    status_row.append(&deactivate);
+    let status_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(STATUS_HEIGHT)
+        .child(&status)
+        .build();
+    status_row.append(&status_scroll);
 
     let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    options.append(&menu_row);
+    options.append(&title_row);
+    options.append(&list_scroll);
     options.append(&tag_entry);
     options.append(&addressing);
     options.append(&address_entry);
+    options.append(&dhcp_note);
     options.append(&status_row);
+    options.append(&deactivate);
 
     let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
     container.append(&enable);
@@ -139,15 +169,19 @@ pub fn build() -> VlanWidgets {
         container,
         enable,
         options,
-        choice,
-        choice_model,
+        title,
+        all,
+        list,
+        list_scroll,
         refresh,
         spinner,
         tag_entry,
         addressing,
         address_entry,
+        dhcp_note,
         status_icon,
         status,
+        status_scroll,
         deactivate,
         full_slot,
         popover_slot,
@@ -182,22 +216,13 @@ impl Window {
             this.vlan.set_enabled(on);
         }));
         w.enable.connect_toggled(move |_| f());
-        let f = guarded(Box::new(|this| {
-            let i = this.w.vlan.choice.selected() as usize;
-            let choice = this.vlan_choices.borrow().get(i).cloned();
-            match choice {
-                Some(Choice::Tag(tag)) => this.vlan.choose(Some(tag)),
-                Some(Choice::Other) => this.vlan.choose(None),
-                Some(Choice::Nothing) => this.vlan.choose(Some(String::new())),
-                None => {}
-            }
-        }));
-        w.choice.connect_selected_notify(move |_| f());
+        let f = guarded(Box::new(|this| this.vlan.toggle_all()));
+        w.all.connect_clicked(move |_| f());
         let f = guarded(Box::new(|this| this.vlan.discover()));
         w.refresh.connect_clicked(move |_| f());
         let f = guarded(Box::new(|this| {
             let text = this.w.vlan.tag_entry.text().trim().to_string();
-            this.vlan.set_tag(&text);
+            this.vlan.set_typed_tags(&text);
         }));
         w.tag_entry.connect_changed(move |_| f());
         let f = guarded(Box::new(|this| {
@@ -216,15 +241,74 @@ impl Window {
         w.address_entry.connect_changed(move |_| f());
         let f = guarded(Box::new(|this| this.vlan.deactivate()));
         w.deactivate.connect_clicked(move |_| f());
-        // Enter in the fields starts the scan, like the target's.
-        for entry in [&w.tag_entry, &w.address_entry] {
-            let weak = Rc::downgrade(self);
-            entry.connect_activate(move |_| {
-                if let Some(this) = weak.upgrade() {
+        // Enter adds the tags written, or starts the scan when there are
+        // none and from the address, like the target's.
+        let weak = Rc::downgrade(self);
+        w.tag_entry.connect_activate(move |_| {
+            if let Some(this) = weak.upgrade() {
+                if this.vlan.typed_tags().is_empty() {
                     this.start_scan();
+                } else {
+                    this.vlan.add_typed_tags();
                 }
-            });
+            }
+        });
+        let weak = Rc::downgrade(self);
+        w.address_entry.connect_activate(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.start_scan();
+            }
+        });
+    }
+
+    /// The checkboxes of the VLANs heard or ticked. They are made again only
+    /// when the tags change, so the one just clicked keeps the focus.
+    fn update_vlan_list(&self) {
+        let v = &self.vlan;
+        let w = &self.w.vlan;
+        let tags = v.listed();
+        let mut rows = self.vlan_rows.borrow_mut();
+        if !rows.iter().map(|(tag, _)| tag).eq(tags.iter()) {
+            while let Some(child) = w.list.first_child() {
+                w.list.remove(&child);
+            }
+            *rows = tags
+                .iter()
+                .map(|&tag| {
+                    let text = gtk::Label::new(None);
+                    text.set_xalign(0.0);
+                    text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    let check = gtk::CheckButton::builder().child(&text).build();
+                    let (vlan, syncing) = (Rc::downgrade(v), self.syncing_vlan.clone());
+                    check.connect_toggled(move |check| {
+                        if let Some(vlan) = vlan.upgrade().filter(|_| !syncing.get()) {
+                            vlan.toggle(tag, check.is_active());
+                        }
+                    });
+                    w.list.append(&check);
+                    (tag, check)
+                })
+                .collect();
         }
+        for (tag, check) in rows.iter() {
+            check.set_active(v.is_selected(*tag));
+            let label = v.label(*tag);
+            let heard = v.heard(*tag).is_some();
+            if let Some(text) = check.child().and_downcast::<gtk::Label>() {
+                text.set_text(&label);
+                if heard {
+                    text.remove_css_class("dim-label");
+                } else {
+                    text.add_css_class("dim-label");
+                }
+            }
+            check.set_tooltip_text(Some(&if heard {
+                label
+            } else {
+                format!("{label}, aggiunta a mano (non sentita in quest'ascolto)")
+            }));
+        }
+        w.list_scroll.set_visible(!rows.is_empty());
     }
 
     /// Bring the options up to date with the VLAN's state.
@@ -245,51 +329,20 @@ impl Window {
         let parent = v.parent().unwrap_or_else(|| "Questa porta".into());
         w.enable.set_active(v.enabled());
         w.enable.set_tooltip_text(Some(&format!(
-            "{parent} può ricevere VLAN taggate: scansiona anche una di quelle che arrivano sullo stesso cavo"
+            "{parent} può ricevere VLAN taggate: scansiona anche quelle che arrivano sullo stesso cavo"
         )));
         w.options.set_visible(v.enabled());
 
-        // The menu: a hint while nothing is chosen, the tag chosen earlier
-        // if not heard this time, the VLANs heard, "Altro…".
-        let tag = v.tag();
-        let typing = v.typing_tag();
-        let mut entries: Vec<(Choice, String)> = Vec::new();
-        if tag.is_empty() && !typing {
-            entries.push((
-                Choice::Nothing,
-                if v.is_discovering() {
-                    "Ricerca delle VLAN…".into()
-                } else {
-                    "Scegli la VLAN".into()
-                },
-            ));
-        } else if !typing && v.chosen().is_none() {
-            entries.push((Choice::Tag(tag.clone()), format!("VLAN {tag}")));
-        }
-        for found in v.discovered() {
-            entries.push((Choice::Tag(found.tag.to_string()), found.label()));
-        }
-        entries.push((Choice::Other, "Altro…".into()));
-        let labels: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
-        let shown: Vec<String> = (0..w.choice_model.n_items())
-            .filter_map(|i| w.choice_model.string(i).map(|s| s.to_string()))
-            .collect();
-        if shown != labels {
-            w.choice_model
-                .splice(0, w.choice_model.n_items(), &labels);
-        }
-        let selected = entries
-            .iter()
-            .position(|(c, _)| match c {
-                Choice::Other => typing,
-                Choice::Tag(t) => !typing && *t == tag,
-                Choice::Nothing => !typing && tag.is_empty(),
-            })
-            .unwrap_or(0);
-        if w.choice.selected() as usize != selected {
-            w.choice.set_selected(selected as u32);
-        }
-        *self.vlan_choices.borrow_mut() = entries.into_iter().map(|(c, _)| c).collect();
+        let discovered = v.discovered();
+        w.title.set_text(if v.is_discovering() && discovered.is_empty() {
+            "Ricerca delle VLAN…"
+        } else {
+            "VLAN sul cavo"
+        });
+        w.all.set_visible(!discovered.is_empty());
+        w.all
+            .set_label(if v.all_selected() { "Nessuna" } else { "Tutte" });
+        self.update_vlan_list();
 
         w.spinner.set_visible(v.is_discovering());
         w.spinner.set_tooltip_text(Some(&format!(
@@ -297,13 +350,13 @@ impl Window {
             v.parent().unwrap_or_default()
         )));
         w.refresh.set_visible(!v.is_discovering());
-        w.tag_entry.set_visible(typing);
-        if typing && w.tag_entry.text().trim() != tag {
-            w.tag_entry.set_text(&tag);
+        if w.tag_entry.text().trim() != v.typed_tags() {
+            w.tag_entry.set_text(&v.typed_tags());
         }
         let manual = v.addressing() == Addressing::Manual;
         w.addressing
             .set_active_name(Some(if manual { "manual" } else { "dhcp" }));
+        w.addressing.set_visible(v.allows_manual());
         w.address_entry.set_visible(manual);
         w.address_entry.set_placeholder_text(Some(
             &v.suggested_address()
@@ -313,41 +366,48 @@ impl Window {
             w.address_entry.set_text(&v.address());
         }
 
-        let (text, warning) = match v.active() {
-            Some(a) => (
-                format!("{} · {} · rete {}", a.interface, a.ipv4, a.cidr),
-                false,
-            ),
-            None if v.is_preparing() => (
-                if manual {
-                    "Creazione dell'interfaccia…".to_string()
-                } else {
-                    "Creazione dell'interfaccia e richiesta al DHCP…".to_string()
-                },
-                false,
-            ),
-            None if v.is_discovering() => {
-                let n = v.discovered().len();
-                (
+        let active = v.active();
+        let (text, warning) = if v.is_preparing() {
+            let text = match v.preparing_count() {
+                _ if manual => "Creazione dell'interfaccia…".to_string(),
+                0 | 1 => "Creazione dell'interfaccia e richiesta al DHCP…".to_string(),
+                n => format!("Creazione di {n} interfacce e richiesta ai loro DHCP…"),
+            };
+            (text, false)
+        } else if !active.is_empty() {
+            let lines: Vec<String> = active
+                .iter()
+                .map(|a| {
                     format!(
-                        "In ascolto su {} per {LISTEN_SECONDS} secondi: {} finora.",
-                        v.parent().unwrap_or_default(),
-                        if n == 1 {
-                            "1 VLAN trovata".to_string()
-                        } else {
-                            format!("{n} VLAN trovate")
-                        }
-                    ),
-                    false,
-                )
-            }
-            None => match v.discovery_problem().or_else(|| v.problem()) {
-                Some(problem) => (problem, true),
-                None => (
-                    "NetScout crea l'interfaccia della VLAN all'avvio della scansione e la rimuove quando la disattivi o chiudi l'app. La password di amministratore si chiede una volta sola.".into(),
-                    false,
-                ),
-            },
+                        "VLAN {} · {}/{}",
+                        a.settings.tag, a.ipv4, a.cidr.prefix
+                    )
+                })
+                .collect();
+            (lines.join("\n"), false)
+        } else if v.is_discovering() {
+            let found = match discovered.len() {
+                1 => "1 VLAN trovata".to_string(),
+                n => format!("{n} VLAN trovate"),
+            };
+            let text = format!(
+                "In ascolto su {} per {LISTEN_SECONDS} secondi: {found} finora.",
+                v.parent().unwrap_or_default()
+            );
+            (text, false)
+        } else if let Some(problem) = v
+            .typed_problem()
+            .or_else(|| v.discovery_problem())
+            .or_else(|| v.problem())
+        {
+            (problem, true)
+        } else {
+            (
+                // One line, like the problem it takes the place of: the list
+                // above must not move while it is being ticked.
+                "Le interfacce si creano all'avvio.".into(),
+                false,
+            )
         };
         w.status.set_text(&text);
         if warning {
@@ -357,17 +417,42 @@ impl Window {
             w.status.remove_css_class("warning");
             w.status.add_css_class("dim-label");
         }
-        let active = v.active().is_some();
-        w.status_icon.set_visible(active);
-        w.deactivate.set_visible(active);
+        w.dhcp_note
+            .set_visible(!v.allows_manual() && active.is_empty() && !v.is_preparing());
+        let up = !active.is_empty() && !v.is_preparing();
+        w.status_icon.set_visible(up);
+        // A scrolled area has a height of its own: only when it is needed.
+        w.status_scroll.set_vscrollbar_policy(if up && active.len() > STATUS_LINES {
+            gtk::PolicyType::Automatic
+        } else {
+            gtk::PolicyType::Never
+        });
+        w.deactivate.set_visible(up);
+        let (label, tip) = if active.len() == 1 {
+            ("Disattiva", "Rimuovi l'interfaccia VLAN dal computer")
+        } else {
+            ("Disattiva tutte", "Rimuovi le interfacce VLAN dal computer")
+        };
+        w.deactivate.set_label(label);
+        w.deactivate.set_tooltip_text(Some(tip));
+        let names: Vec<&str> = active.iter().map(|a| a.interface.as_str()).collect();
+        w.status
+            .set_tooltip_text(up.then(|| names.join(", ")).as_deref());
 
-        // The compact button: filled while a VLAN is scanned too, orange
+        // The compact button: filled while VLANs are scanned too, orange
         // when something is wrong.
         let b = &w.compact_button;
-        b.set_tooltip_text(Some(&if v.is_on() {
-            format!("Scansiona anche la VLAN {}", v.tag())
+        b.set_icon_name(if v.is_on() {
+            "netscout-tag-fill-symbolic"
         } else {
-            "Scansiona anche una VLAN taggata".into()
+            "netscout-tag-symbolic"
+        });
+        let tags = v.tags();
+        b.set_tooltip_text(Some(&if v.is_on() && !tags.is_empty() {
+            let names: Vec<String> = tags.iter().map(|t| format!("VLAN {t}")).collect();
+            format!("Scansiona anche {}", names.join(", "))
+        } else {
+            "Scansiona anche VLAN taggate".into()
         }));
         for (class, on) in [
             ("accent", v.is_on() && v.problem().is_none()),

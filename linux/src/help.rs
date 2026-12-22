@@ -23,24 +23,24 @@ use Block::*;
 const TOPICS: &[Topic] = &[
     Topic {
         title: "Panoramica",
-        icon: "help-about-symbolic",
+        icon: "netscout-info-circle-symbolic",
         blocks: &[
             Text("NetScout trova i dispositivi collegati alla tua rete locale e ti dice cosa sono: indirizzo IP, MAC, produttore, nome, tipo di dispositivo, latenza e porte aperte."),
-            Text("Funziona **senza privilegi di amministratore**: non serve la password né `sudo` (le sole eccezioni sono la scansione di una VLAN taggata e lo switch collegato, che chiedono la password una volta per sessione). Il ping usa i socket ICMP non privilegiati di Linux (`net.ipv4.ping_group_range`, attivi di serie su Ubuntu, Fedora e Debian); se non sono disponibili la scansione trova comunque i dispositivi con le connessioni TCP."),
+            Text("Funziona **senza privilegi di amministratore**: non serve la password né `sudo` (le sole eccezioni sono la scansione di una VLAN taggata e lo switch collegato, che chiedono la password una volta per sessione, e l'installazione degli aggiornamenti). Il ping usa i socket ICMP non privilegiati di Linux (`net.ipv4.ping_group_range`, attivi di serie su Ubuntu, Fedora e Debian); se non sono disponibili la scansione trova comunque i dispositivi con le connessioni TCP."),
             Heading("La finestra"),
             Bullets(&[
                 "**Scansione** — la scheda principale: a sinistra i dispositivi trovati, divisi per tipo, e in fondo la rete da analizzare con il pulsante di avvio (se la finestra è bassa, questi controlli si stringono su due righe per lasciare spazio all'elenco); al centro la tabella dei dispositivi; a destra la scheda del dispositivo selezionato. Il pulsante in alto a sinistra mostra o nasconde la barra laterale, quello accanto al campo di ricerca la scheda.",
                 "**Profili salvati** — le scansioni che hai salvato, da consultare e confrontare con la rete di oggi.",
                 "Si passa dall'una all'altra con i due pulsanti in alto, all'inizio della tabella, o con Ctrl+1 e Ctrl+2.",
-                "**Barra in basso** — la versione di NetScout e gli avvisi di cambio rete.",
+                "**Barra in basso** — la versione di NetScout, gli avvisi di cambio rete e gli aggiornamenti disponibili.",
             ]),
             Heading("Il menu principale"),
-            Text("Il pulsante **☰** in cima alla barra laterale apre le **Preferenze** (Ctrl+,), questa guida (F1), le informazioni su NetScout e il comando per uscire (Ctrl+Q)."),
+            Text("Il pulsante **☰** in cima alla barra laterale apre le **Preferenze** (Ctrl+,), il controllo degli aggiornamenti, questa guida (F1), le informazioni su NetScout e il comando per uscire (Ctrl+Q)."),
         ],
     },
     Topic {
         title: "Scansione della rete",
-        icon: "network-transmit-receive-symbolic",
+        icon: "netscout-radiowaves-symbolic",
         blocks: &[
             Heading("Scegliere cosa analizzare"),
             Text("Nella sezione **Rete** della barra laterale il menu mostra le interfacce attive del computer (Wi‑Fi, Ethernet, …) con la loro rete: all'avvio è già scelta quella con il router. Puoi anche scrivere tu la destinazione nel campo di testo:"),
@@ -60,24 +60,25 @@ const TOPICS: &[Topic] = &[
                 "Gli annunci non attraversano gli switch: si vede solo l'apparato collegato direttamente al computer (se in mezzo c'è un telefono VoIP o un piccolo switch, compare quello).",
                 "Gli switch non gestiti non si annunciano.",
             ]),
-            Heading("Una VLAN taggata sullo stesso cavo"),
-            Text("Se la porta dello switch a cui è collegato il computer porta, oltre alla rete in access, anche una VLAN taggata, NetScout può scansionare entrambe insieme. Quando nel menu delle interfacce scegli una **porta Ethernet** (non il Wi‑Fi), sotto la destinazione compare **Abilita VLAN scan** (nel pannello compatto è il pulsante con l'etichetta accanto alla destinazione). Spuntala: il sistema chiede la **password di amministratore** e NetScout ascolta la porta per 30 secondi, riempiendo un menu con le VLAN taggate che arrivano sul cavo, ciascuna con la rete e il numero di dispositivi visti (es. `VLAN 69 · 172.20.20.x · 4 dispositivi`); ↻ ascolta di nuovo, per le VLAN con poco traffico. Poi indica:"),
+            Heading("VLAN taggate sullo stesso cavo"),
+            Text("Se la porta dello switch a cui è collegato il computer porta, oltre alla rete in access, anche una o più VLAN taggate, NetScout può scansionarle insieme alla rete nativa. Quando nel menu delle interfacce scegli una **porta Ethernet** (non il Wi‑Fi), sotto la destinazione compare **Abilita VLAN scan** (nel pannello compatto è il pulsante con l'etichetta accanto alla destinazione). Spuntala: il sistema chiede la **password di amministratore** e NetScout ascolta la porta per 30 secondi, riempiendo un elenco con le VLAN taggate che arrivano sul cavo, ciascuna con la rete e il numero di dispositivi visti (es. `VLAN 69 · 172.20.20.x · 4 dispositivi`); ↻ ascolta di nuovo, per le VLAN con poco traffico. Poi indica:"),
             Bullets(&[
-                "la **VLAN**, scelta dal menu (o scritta a mano con **Altro…**, da 1 a 4094);",
-                "come avere un indirizzo nella VLAN: **DHCP**, se nella VLAN c'è un server DHCP, oppure un indirizzo **fisso** libero, con il prefisso della rete (es. `172.20.20.250/24`; NetScout suggerisce il .250 della rete sentita, controlla che sia libero).",
+                "le **VLAN** da scansionare, spuntandole nell'elenco (**Tutte** le spunta tutte); quelle non sentite si aggiungono scrivendo il tag in **Aggiungi tag** (da 1 a 4094, più tag separati da virgole) e premendo Invio;",
+                "con una sola VLAN spuntata, come avere l'indirizzo: **DHCP**, se nella VLAN c'è un server DHCP, oppure un indirizzo **fisso** libero, con il prefisso della rete (es. `172.20.20.250/24`; NetScout suggerisce il .250 della rete sentita, controlla che sia libero). Con più VLAN l'indirizzo arriva sempre dal DHCP di ciascuna.",
             ]),
-            Text("Premendo **Avvia scansione** NetScout crea un'interfaccia VLAN (`vlan69`, …), le dà l'indirizzo e scansiona la rete della VLAN insieme alla destinazione. Sotto le opzioni vedi l'interfaccia attiva, il suo indirizzo e la rete."),
+            Text("Premendo **Avvia scansione** NetScout crea un'interfaccia per ogni VLAN spuntata (`vlan24`, `vlan69`, …), chiede l'indirizzo ai loro DHCP tutti insieme e scansiona le reti delle VLAN insieme alla destinazione. Sotto le opzioni vedi le interfacce attive, i loro indirizzi e le reti."),
             Bullets(&[
+                "Una VLAN il cui DHCP non risponde entro 30 secondi viene **saltata**: in una rete sconosciuta non si sa quale indirizzo usare. La scansione prosegue con le altre e alla fine un messaggio elenca le VLAN saltate e il motivo. Per scansionarne una senza DHCP, spunta solo quella e dalle un indirizzo fisso.",
                 "La password si chiede una volta sola per sessione: ascolto, creazione e rimozione delle interfacce passano da un piccolo processo con privilegi che resta attivo finché NetScout è aperto. Non servono altri programmi: basta `ip` (iproute2).",
-                "L'interfaccia resta attiva dopo la scansione, così la scansione approfondita e le connessioni ai dispositivi della VLAN funzionano.",
-                "Il pulsante **↶** accanto ad **Avvia scansione** rimette le impostazioni VLAN come all'apertura dell'app: toglie **Abilita VLAN scan**, azzera tag e indirizzo e rimuove l'interfaccia VLAN (senza chiedere di nuovo la password).",
-                "Mentre la VLAN si attiva (fino a 30 secondi con il DHCP) il pulsante diventa **Ferma attivazione VLAN**: la scansione non parte.",
-                "Viene rimossa quando premi **Disattiva**, togli la spunta, cambi le impostazioni o l'interfaccia, o chiudi NetScout (anche se si chiude in modo anomalo). Le impostazioni di rete del sistema (NetworkManager) non vengono toccate, e un riavvio la cancella comunque.",
+                "Le interfacce restano attive dopo la scansione, così la scansione approfondita e le connessioni ai dispositivi delle VLAN funzionano.",
+                "Il pulsante **↺** accanto ad **Avvia scansione** rimette le impostazioni VLAN come all'apertura dell'app: toglie **Abilita VLAN scan**, azzera tag e indirizzo e rimuove le interfacce VLAN (senza chiedere di nuovo la password).",
+                "Mentre le VLAN si attivano (fino a 30 secondi con il DHCP) il pulsante diventa **Ferma attivazione VLAN**: la scansione non parte.",
+                "L'interfaccia di una VLAN viene rimossa quando togli la sua spunta; tutte quando premi **Disattiva tutte**, togli **Abilita VLAN scan**, cambi l'interfaccia o chiudi NetScout (anche se si chiude in modo anomalo). Le impostazioni di rete del sistema (NetworkManager) non vengono toccate, e un riavvio le cancella comunque.",
                 "Con il DHCP NetScout tiene solo l'indirizzo: router e DNS della VLAN non vengono usati, così il traffico del computer non cambia strada.",
-                "Se la rete della VLAN coincide con una che il computer raggiunge già, NetScout non la attiva.",
+                "Se la rete di una VLAN coincide con una che il computer raggiunge già, o con quella di un'altra VLAN, NetScout non la attiva (e la segnala tra quelle saltate).",
             ]),
-            Text("Nei risultati i dispositivi sono divisi per rete: nella barra laterale c'è una sezione per la rete **Nativa** (quella in access, senza tag), una per la **VLAN** e, con la scansione approfondita, una per i dispositivi **Fuori rete**; un clic su una riga mostra solo quei dispositivi. La tabella ha in più la colonna **VLAN** (Nativa, il numero del tag o Fuori rete), ordinabile come le altre, e la scheda del dispositivo indica la sua rete. Cercando `vlan 69` si trovano i dispositivi di quella VLAN. Salvando la scansione come profilo (o aggiornandone uno) la VLAN resta nel profilo: nella scheda **Profili salvati** la tabella ha la stessa colonna e, sopra, un selettore per vedere una rete alla volta. Un profilo raccoglie le VLAN scansionate in momenti diversi: aggiornandolo con una scansione della VLAN 69 si sostituiscono solo i dispositivi della rete nativa e della 69, quelli delle altre VLAN restano com'erano; anche il confronto guarda solo le reti scansionate, così i dispositivi delle altre VLAN non risultano spariti."),
-            Note("Serve una porta Ethernet: sul Wi‑Fi le VLAN taggate non arrivano. La porta dello switch deve essere configurata come trunk (o ibrida) con quella VLAN."),
+            Text("Nei risultati i dispositivi sono divisi per rete: nella barra laterale c'è una sezione per la rete **Nativa** (quella in access, senza tag), una per ogni **VLAN** e, con la scansione approfondita, una per i dispositivi **Fuori rete**; un clic su una riga mostra solo quei dispositivi. La tabella ha in più la colonna **VLAN** (Nativa, il numero del tag o Fuori rete), ordinabile come le altre, e la scheda del dispositivo indica la sua rete. Cercando `vlan 69` si trovano i dispositivi di quella VLAN. Salvando la scansione come profilo (o aggiornandone uno) le VLAN restano nel profilo: nella scheda **Profili salvati** la tabella ha la stessa colonna e, sopra, un selettore per vedere una rete alla volta. Un profilo raccoglie le VLAN scansionate in momenti diversi: aggiornandolo con una scansione delle VLAN 24 e 69 si sostituiscono solo i dispositivi della rete nativa, della 24 e della 69; quelli delle altre VLAN (comprese quelle saltate) restano com'erano; anche il confronto guarda solo le reti scansionate, così i dispositivi delle altre VLAN non risultano spariti."),
+            Note("Serve una porta Ethernet: sul Wi‑Fi le VLAN taggate non arrivano. La porta dello switch deve essere configurata come trunk (o ibrida) con quelle VLAN."),
             Heading("I profili di scansione"),
             Bullets(&[
                 "**Rapida** — controlla solo 7 porte comuni (SSH, DNS, web, condivisione file) con attese brevi: ideale per vedere in pochi secondi chi è acceso.",
@@ -111,7 +112,7 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         title: "Elenco dei dispositivi",
-        icon: "view-list-symbolic",
+        icon: "netscout-table-symbolic",
         blocks: &[
             Text("La tabella mostra per ogni dispositivo **tipo, IP, nome, produttore, MAC, latenza, porte aperte e note**. Clicca sull'intestazione di una colonna per ordinare."),
             Heading("Ordinare per più colonne"),
@@ -136,7 +137,7 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         title: "Scheda del dispositivo",
-        icon: "sidebar-show-right-symbolic",
+        icon: "netscout-sidebar-right-symbolic",
         blocks: &[
             Text("Seleziona un dispositivo per aprire la sua scheda a destra. Il pulsante con l'icona del pannello, accanto al campo di ricerca, la mostra o la nasconde; nelle finestre strette la scheda si apre sopra la tabella."),
             Heading("Cosa contiene"),
@@ -158,7 +159,7 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         title: "Connessioni remote",
-        icon: "utilities-terminal-symbolic",
+        icon: "netscout-terminal-symbolic",
         blocks: &[
             Text("Accanto alle porte **SSH (22)** e **Telnet (23)** il pulsante **Terminale** apre una sessione nel terminale del desktop (Ptyxis, Console, GNOME Terminal, Konsole, …)."),
             Bullets(&[
@@ -169,11 +170,12 @@ const TOPICS: &[Topic] = &[
             ]),
             Note("Per inserire la password nella finestrella serve `expect` (`sudo apt install expect`); senza, la password si scrive nel terminale. Telnet si installa con `sudo apt install telnet`."),
             Text("Le sessioni **RDP** (Desktop remoto, porta 3389) si aprono con Remmina (`sudo apt install remmina`)."),
+            Text("Le sessioni SSH, Telnet e RDP si possono aprire anche con **Merlin**, se l'integrazione è attiva: vedi *Integrazioni*."),
         ],
     },
     Topic {
         title: "Accensione (Wake-on-LAN)",
-        icon: "system-shutdown-symbolic",
+        icon: "netscout-power-symbolic",
         blocks: &[
             Text("Un dispositivo spento salvato in un profilo si può accendere a distanza con il **Wake-on-LAN**: seleziona il dispositivo spento e premi **Accendi (Wake-on-LAN)**."),
             Bullets(&[
@@ -187,7 +189,7 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         title: "Profili e confronti",
-        icon: "document-save-symbolic",
+        icon: "netscout-archivebox-symbolic",
         blocks: &[
             Text("Un **profilo** è una fotografia della rete: l'elenco dei dispositivi trovati in una scansione, con le loro porte. I profili sono salvati in `~/.local/share/NetScout/Profiles`."),
             Heading("Salvare"),
@@ -224,21 +226,49 @@ const TOPICS: &[Topic] = &[
             ]),
             Heading("Esportare e importare in CSV"),
             Text("Il pulsante **Esporta CSV** in alto (o il clic destro su un profilo) salva un file con un dispositivo per riga: profilo, rete, VLAN del profilo, date, stato, IP, VLAN del dispositivo, nomi, tipo, produttore, modello, MAC, latenza, porte aperte, servizi e note. Il file usa il punto e virgola come separatore e si apre direttamente in LibreOffice Calc o Excel con le lettere accentate corrette."),
-            Text("Il pulsante **Importa CSV** (la cartella, accanto) fa il contrario: legge uno o più file esportati da NetScout (anche su un Mac o un altro computer) e ricrea ogni profilo com'era, con i dispositivi accesi e spenti, le note, le date e tutte le sue VLAN. Se nell'app c'è già un profilo con lo stesso nome, NetScout chiede cosa fare: **Sostituisci** (il profilo dell'app prende il contenuto del file, note comprese: utile per rimettere nell'app le note corrette nel foglio di calcolo), **Importa come copia** (con «(importato)» dopo il nome) o **Salta**. L'identificativo UPnP non è nel CSV: finché non lo aggiorni con una nuova scansione, un profilo importato viene riconosciuto solo dai MAC."),
+            Text("Il pulsante **Importa CSV** (accanto) fa il contrario: legge uno o più file esportati da NetScout (anche su un Mac o un altro computer) e ricrea ogni profilo com'era, con i dispositivi accesi e spenti, le note, le date e tutte le sue VLAN. Se nell'app c'è già un profilo con lo stesso nome, NetScout chiede cosa fare: **Sostituisci** (il profilo dell'app prende il contenuto del file, note comprese: utile per rimettere nell'app le note corrette nel foglio di calcolo), **Importa come copia** (con «(importato)» dopo il nome) o **Salta**. L'identificativo UPnP non è nel CSV: finché non lo aggiorni con una nuova scansione, un profilo importato viene riconosciuto solo dai MAC."),
         ],
     },
     Topic {
         title: "Preferenze",
-        icon: "preferences-system-symbolic",
+        icon: "netscout-gear-symbolic",
         blocks: &[
-            Text("Le **Preferenze** (Ctrl+, o dal menu **☰**) hanno la sezione **Scansione**."),
+            Text("Le **Preferenze** (Ctrl+, o dal menu **☰**) hanno le sezioni **Scansione**, **Integrazioni** e **Aggiornamento**."),
             Heading("Server DNS"),
             Text("Con il profilo **Approfondita**, e con **Scansione approfondita** sul singolo dispositivo, NetScout chiede i nomi dei dispositivi anche direttamente ai server DNS: a quelli della rete scansionata e a quelli scritti qui, separati da virgole. In una rete aziendale segmentata in VLAN, di solito sono i domain controller, che conoscono i nomi di tutte le reti."),
         ],
     },
     Topic {
+        title: "Integrazioni",
+        icon: "netscout-puzzle-symbolic",
+        blocks: &[
+            Text("Le integrazioni si gestiscono in **☰ → Preferenze → Integrazioni**."),
+            Heading("Merlin"),
+            Text("Merlin è un'app per sessioni remote SSH, Telnet e RDP. Con l'integrazione attiva, nella scheda del dispositivo compare il pulsante **Merlin** accanto a ogni porta SSH, Telnet o RDP: un clic apre la sessione in Merlin con protocollo e indirizzo già compilati (utente e password li chiede Merlin)."),
+            Bullets(&[
+                "L'integrazione è **disattivata** dopo l'installazione: attivala dalle Preferenze se usi Merlin.",
+                "Le Preferenze mostrano se Merlin è installato e pronto.",
+                "Serve una versione di Merlin che gestisca i collegamenti `merlin://`; altrimenti il pulsante resta disattivato e spiega perché.",
+            ]),
+        ],
+    },
+    Topic {
+        title: "Aggiornamenti",
+        icon: "netscout-refresh-symbolic",
+        blocks: &[
+            Text("NetScout si aggiorna dalle versioni pubblicate su GitHub. Le opzioni sono in **☰ → Preferenze → Aggiornamento**."),
+            Heading("Aggiornamenti automatici"),
+            Text("Con l'opzione **Aggiornamenti automatici** attiva, NetScout controlla all'apertura e poi ogni 6 ore; quando trova una nuova versione la scarica, chiede la password di amministratore per installarla e si riavvia da solo. Se è in corso una scansione aspetta che finisca. Se annulli la richiesta della password, non la ripete fino alla prossima apertura."),
+            Text("Con l'opzione disattivata (impostazione iniziale) il controllo avviene comunque, ma l'aggiornamento resta una tua scelta: nella barra in basso compare **Disponibile la versione …** con i pulsanti **Novità** e **Aggiorna e riavvia**."),
+            Heading("Controllo manuale"),
+            Text("Scegli **☰ → Controlla aggiornamenti**, o premi **Cerca aggiornamenti** nelle Preferenze. Lì vedi anche la versione installata e l'ora dell'ultimo controllo."),
+            Heading("Sicurezza"),
+            Text("Prima di installare, NetScout verifica che il file scaricato sia identico a quello pubblicato su GitHub (impronta SHA-256), che contenga davvero NetScout e che la versione sia quella annunciata; se qualcosa non torna l'aggiornamento viene annullato e l'app resta com'è."),
+        ],
+    },
+    Topic {
         title: "Scorciatoie",
-        icon: "preferences-desktop-keyboard-shortcuts-symbolic",
+        icon: "netscout-keyboard-symbolic",
         blocks: &[Bullets(&[
             "**Ctrl+R** — avvia o ferma la scansione",
             "**Ctrl+F** — cerca nell'elenco dei dispositivi o dei profili",
@@ -364,7 +394,7 @@ fn topic_page(topic: &Topic) -> gtk::Widget {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
                 row.add_css_class("card");
                 row.add_css_class("help-note");
-                let icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+                let icon = gtk::Image::from_icon_name("netscout-lightbulb-symbolic");
                 icon.set_valign(gtk::Align::Start);
                 icon.add_css_class("warning");
                 row.append(&icon);

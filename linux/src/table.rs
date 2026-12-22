@@ -752,7 +752,7 @@ fn type_cell(row: &Row) -> gtk::Widget {
 fn latency_cell(row: &Row) -> gtk::Widget {
     if row.offline {
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        b.append(&gtk::Image::from_icon_name("system-shutdown-symbolic"));
+        b.append(&gtk::Image::from_icon_name("netscout-power-symbolic"));
         b.append(&label("Spento", &["caption-heading"]));
         b.add_css_class("warning");
         return b.upcast();
@@ -821,7 +821,7 @@ fn note_cell(row: &Row, notes: &Rc<Notes>) -> gtk::Widget {
     let n = notes.clone();
     entry.connect_changed(move |e| (n.set)(&host, e.text().to_string()));
     let pencil = gtk::Button::builder()
-        .icon_name("document-edit-symbolic")
+        .icon_name("netscout-pencil-symbolic")
         .tooltip_text(if entry.text().is_empty() {
             "Aggiungi una nota"
         } else {

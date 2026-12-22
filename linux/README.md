@@ -50,5 +50,14 @@ linux/
   Console, GNOME Terminal, Konsole, xterm, …). With `expect` installed the
   password is passed by the same self-deleting script as on macOS; without
   it the user types it in the terminal. RDP opens in Remmina.
-- **Not ported** — the GitHub self-updater and the Merlin integration are
-  macOS-only; on Linux updates come with the package.
+- **Merlin** — with the integration on (Preferenze → Integrazioni) SSH, Telnet
+  and RDP ports also open in Merlin through `merlin://` links. It is found as
+  the app registered for them (`MimeType=x-scheme-handler/merlin;` in its
+  .desktop file).
+- **Updates** — the app looks for a newer GitHub release at launch and every
+  six hours (`updates.rs`, with `curl`). It downloads
+  `netscout_<version>_<arch>.deb`, checks the SHA-256 GitHub publishes for it,
+  the package name and the version, and a root helper (`netscout
+  --install-update`, through pkexec) checks its own copy again and installs it
+  with apt. The password is asked each time. A release without the package for
+  this architecture is not offered.

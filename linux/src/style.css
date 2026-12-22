@@ -10,6 +10,12 @@
   background-color: var(--headerbar-bg-color);
 }
 
+.update-status button {
+  min-height: 20px;
+  padding: 0 8px;
+  font-size: smaller;
+}
+
 /* Big device icon in the card header. */
 .device-badge {
   min-width: 52px;
@@ -207,4 +213,11 @@ columnview row:hover .note-pencil {
 }
 .uniform-titlebar .pane-divider-start {
   box-shadow: inset 1px 0 var(--sidebar-border-color);
+}
+
+/* The title bar's symbols, as large as the macOS app's. */
+headerbar .image-button image,
+headerbar .tab-pill image,
+headerbar menubutton image {
+  -gtk-icon-size: 18px;
 }

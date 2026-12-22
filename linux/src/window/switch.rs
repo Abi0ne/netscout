@@ -19,7 +19,7 @@ pub struct SwitchWidgets {
 }
 
 pub fn build() -> SwitchWidgets {
-    let image = gtk::Image::from_icon_name("network-wired-symbolic");
+    let image = gtk::Image::from_icon_name("netscout-switch-symbolic");
     let mark = gtk::Label::new(Some("?"));
     mark.add_css_class("switch-mark");
     mark.set_halign(gtk::Align::End);
@@ -96,7 +96,7 @@ impl Window {
         s.popover.set_child(Some(content));
         let Some(port) = self.switch_port() else {
             content.append(&message(
-                "network-wired-disconnected-symbolic",
+                "netscout-cable-symbolic",
                 "dim-label",
                 "Il computer non è collegato via cavo",
                 "Gli switch annunciano chi sono solo sul cavo: in Wi‑Fi l'access point non fa passare gli annunci. Collega il computer a una porta di rete.",
@@ -111,7 +111,7 @@ impl Window {
             }
             SwitchState::Silent { port } => {
                 content.append(&message(
-                    "dialog-warning-symbolic",
+                    "netscout-warning-fill-symbolic",
                     "warning",
                     "Nessun annuncio dallo switch",
                     &format!("In {SWITCH_SECONDS} secondi su {port} non è arrivato nessun annuncio LLDP o CDP: lo switch non è gestito oppure ha questi annunci disattivati."),
@@ -120,7 +120,7 @@ impl Window {
             }
             SwitchState::Failed(problem) => {
                 content.append(&message(
-                    "dialog-warning-symbolic",
+                    "netscout-warning-fill-symbolic",
                     "warning",
                     "Switch non identificato",
                     &problem,
@@ -226,7 +226,7 @@ impl Window {
             v.add_css_class("numeric");
             v.set_hexpand(false);
             b.append(&v);
-            let open = gtk::Button::from_icon_name("adw-external-link-symbolic");
+            let open = gtk::Button::from_icon_name("netscout-external-link-symbolic");
             open.add_css_class("flat");
             open.add_css_class("small-button");
             open.set_tooltip_text(Some("Apri la pagina dello switch nel browser"));
@@ -267,7 +267,7 @@ impl Window {
         when.set_hexpand(true);
         when.set_xalign(0.0);
         foot.append(&when);
-        let again = gtk::Button::from_icon_name("view-refresh-symbolic");
+        let again = gtk::Button::from_icon_name("netscout-refresh-symbolic");
         again.add_css_class("flat");
         again.set_tooltip_text(Some("Ascolta di nuovo l'annuncio"));
         let (weak, p) = (Rc::downgrade(self), port.to_string());
@@ -315,13 +315,15 @@ impl Window {
 fn neighbor_icon(n: &LinkNeighbor) -> &'static str {
     let has = |c: &str| n.capabilities.iter().any(|x| x == c);
     if has("Switch") {
-        "network-wired-symbolic"
-    } else if has("Router") || has("Access point") {
-        "network-wireless-symbolic"
+        "netscout-switch-symbolic"
+    } else if has("Router") {
+        "netscout-router-symbolic"
+    } else if has("Access point") {
+        "netscout-wifi-symbolic"
     } else if has("Telefono") {
-        "call-start-symbolic"
+        "netscout-handset-symbolic"
     } else {
-        "network-workgroup-symbolic"
+        "netscout-globe-symbolic"
     }
 }
 

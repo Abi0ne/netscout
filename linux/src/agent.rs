@@ -17,9 +17,10 @@
 //! an existing interface, an address four numbers).
 //!
 //! - `up TAG PORT dhcp|manual ADDRESS NETMASK`: makes a VLAN interface on
-//!   PORT and answers "vlan69 172.20.20.250/24". With DHCP, only the address
-//!   is taken: the VLAN's router and DNS are never used, so it can't take
-//!   over the default route or the name servers.
+//!   PORT and answers "vlan69 172.20.20.250/24" once it has its address
+//!   (several can be waiting for their DHCP at once). With DHCP, only the
+//!   address is taken: the VLAN's router and DNS are never used, so it can't
+//!   take over the default route or the name servers.
 //! - `down INTERFACE`: removes one it made.
 //! - `listen PORT SECONDS`: listens for the tagged frames other devices send
 //!   on PORT, summed up line by line ("frames TAG COUNT", "mac TAG MAC",
@@ -29,6 +30,9 @@
 //!   announcement of the device at the other end of PORT's cable, and
 //!   answers once done with the path of a capture file (pcap, without
 //!   frames if none came).
+//!
+//! Every interface it made with an address is kept up with that address, in
+//! case something else on the system takes either away mid-scan.
 //!
 //! Frames are read with packet sockets (no tcpdump), and DHCP is spoken
 //! here too (no dhclient), so nothing beyond `ip` (iproute2) is needed.
@@ -42,7 +46,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// `PATH` for the tools the agent runs.
@@ -102,7 +106,7 @@ pub fn main(args: &[String]) -> i32 {
         out,
         owner,
         app,
-        made: Vec::new(),
+        made: Made::default(),
         listening: None,
     }
     .run();
@@ -142,13 +146,62 @@ fn make_out_dir() -> Option<PathBuf> {
     Some(path)
 }
 
+/// How often the interfaces made are checked (see `Agent::keep`).
+const KEEP_EVERY: Duration = Duration::from_secs(3);
+
+/// A VLAN interface this agent made.
+struct MadeLink {
+    /// The command that made it: a name can be used again later.
+    id: u64,
+    name: String,
+    parent: String,
+    /// Its address and prefix, once it has them.
+    address: Option<(Ipv4Addr, u32)>,
+}
+
+/// The VLAN interfaces made, shared with the threads waiting for a DHCP.
+#[derive(Clone, Default)]
+struct Made(Arc<Mutex<Vec<MadeLink>>>);
+
+impl Made {
+    fn lock(&self) -> MutexGuard<'_, Vec<MadeLink>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Give the interface command `id` made its address. Without one, or if
+    /// it is refused, the interface is removed; one already removed by
+    /// `down` is left alone.
+    fn finish(&self, id: u64, address: Result<(Ipv4Addr, u32), String>) -> (u8, String) {
+        let mut made = self.lock();
+        let Some(i) = made.iter().position(|l| l.id == id) else {
+            return (1, "interfaccia rimossa nel frattempo".into());
+        };
+        let name = made[i].name.clone();
+        let (ip4, prefix) = match address {
+            Ok(a) => a,
+            Err(e) => {
+                made.remove(i);
+                remove_link(&name);
+                return (4, e);
+            }
+        };
+        if let Err(e) = add_address(&name, ip4, prefix) {
+            made.remove(i);
+            remove_link(&name);
+            return (1, format!("indirizzo non accettato: {e}"));
+        }
+        made[i].address = Some((ip4, prefix));
+        (0, format!("{name} {ip4}/{prefix}"))
+    }
+}
+
 struct Agent {
     commands: PathBuf,
     out: PathBuf,
     owner: u32,
     app: i32,
     /// The VLAN interfaces made, removed on the way out.
-    made: Vec<String>,
+    made: Made,
     /// Stops the listening in progress.
     listening: Option<Arc<AtomicBool>>,
 }
@@ -156,8 +209,13 @@ struct Agent {
 impl Agent {
     fn run(&mut self) {
         let mut n: u64 = 1;
+        let mut kept = Instant::now();
         // SAFETY: kill with signal 0 only checks the process exists.
         while unsafe { libc::kill(self.app, 0) } == 0 && self.commands.is_dir() {
+            if kept.elapsed() >= KEEP_EVERY {
+                self.keep();
+                kept = Instant::now();
+            }
             let file = self.commands.join(format!("{n}.cmd"));
             match fs::symlink_metadata(&file) {
                 Ok(m) if m.is_file() => {
@@ -171,8 +229,8 @@ impl Agent {
             }
         }
         self.quiet();
-        for v in std::mem::take(&mut self.made) {
-            remove_link(&v);
+        for link in self.made.lock().drain(..) {
+            remove_link(&link.name);
         }
         let _ = fs::remove_dir_all(&self.out);
     }
@@ -181,17 +239,22 @@ impl Agent {
         let arg = |i: usize| words.get(i).copied().unwrap_or("");
         match arg(0) {
             "up" => {
-                let (status, text) = self.up(arg(1), arg(2), arg(3), arg(4), arg(5));
-                self.reply(n, status, &text);
+                if let Err((status, text)) =
+                    self.up(n, arg(1), arg(2), arg(3), arg(4), arg(5))
+                {
+                    self.reply(n, status, &text);
+                }
             }
             "down" => {
-                let name = arg(1).to_string();
-                if let Some(i) = self.made.iter().position(|v| *v == name) {
-                    self.made.remove(i);
-                    remove_link(&name);
-                    self.reply(n, 0, "");
-                } else {
-                    self.reply(n, 2, "interfaccia sconosciuta");
+                let mut made = self.made.lock();
+                let found = made.iter().position(|l| l.name == arg(1));
+                if let Some(i) = found {
+                    remove_link(&made.remove(i).name);
+                }
+                drop(made);
+                match found {
+                    Some(_) => self.reply(n, 0, ""),
+                    None => self.reply(n, 2, "interfaccia sconosciuta"),
                 }
             }
             "listen" => self.listen(n, arg(1), arg(2)),
@@ -211,8 +274,20 @@ impl Agent {
 
     // -- VLAN interfaces ------------------------------------------------------
 
-    fn up(&mut self, tag: &str, parent: &str, mode: &str, addr: &str, mask: &str) -> (u8, String) {
-        let invalid = (2, "richiesta non valida".to_string());
+    /// Make the interface at once and give it its address in the
+    /// background: several VLANs wait for their DHCP together, and the agent
+    /// keeps taking commands meanwhile. An `Err` is the answer to give now;
+    /// else the background gives it.
+    fn up(
+        &mut self,
+        n: u64,
+        tag: &str,
+        parent: &str,
+        mode: &str,
+        addr: &str,
+        mask: &str,
+    ) -> Result<(), (u8, String)> {
+        let invalid = Err((2, "richiesta non valida".to_string()));
         let Some(tag) = tag.parse::<u16>().ok().filter(|t| (1..=4094).contains(t)) else {
             return invalid;
         };
@@ -228,19 +303,19 @@ impl Agent {
             _ => return invalid,
         };
         if let Some(existing) = existing_vlan(parent, tag) {
-            return (3, format!("la VLAN {tag} su {parent} esiste già ({existing})"));
+            return Err((3, format!("la VLAN {tag} su {parent} esiste già ({existing})")));
         }
         let Some(name) = [format!("vlan{tag}"), format!("nsvlan{tag}")]
             .into_iter()
             .find(|n| !Path::new("/sys/class/net").join(n).exists())
         else {
-            return (1, format!("nessun nome libero per l'interfaccia della VLAN {tag}"));
+            return Err((1, format!("nessun nome libero per l'interfaccia della VLAN {tag}")));
         };
         if let Err(e) = ip(&[
             "link", "add", "link", parent, "name", &name, "type", "vlan", "id",
             &tag.to_string(),
         ]) {
-            return (1, format!("impossibile creare {name}: {e}"));
+            return Err((1, format!("impossibile creare {name}: {e}")));
         }
         // No IPv6 autoconfiguration and no NetworkManager on it: the
         // interface carries only the address given here.
@@ -251,24 +326,44 @@ impl Agent {
             .output();
         if let Err(e) = ip(&["link", "set", &name, "up"]) {
             remove_link(&name);
-            return (1, format!("impossibile collegare {name} a {parent}: {e}"));
+            return Err((1, format!("impossibile collegare {name} a {parent}: {e}")));
         }
-        let (address, prefix) = match manual {
-            Some(m) => m,
-            None => match crate::dhcp::lease(&name, Duration::from_secs(30)) {
-                Ok(lease) => lease,
-                Err(e) => {
-                    remove_link(&name);
-                    return (4, format!("nessuna risposta dal DHCP della VLAN {tag} in 30 secondi ({e})"));
-                }
-            },
-        };
-        if let Err(e) = ip(&["addr", "add", &format!("{address}/{prefix}"), "dev", &name]) {
-            remove_link(&name);
-            return (1, format!("indirizzo non accettato: {e}"));
+        self.made.lock().push(MadeLink {
+            id: n,
+            name: name.clone(),
+            parent: parent.to_string(),
+            address: None,
+        });
+        let (made, out, owner) = (self.made.clone(), self.out.clone(), self.owner);
+        std::thread::spawn(move || {
+            let address = match manual {
+                Some(m) => Ok(m),
+                None => crate::dhcp::lease(&name, Duration::from_secs(30)),
+            };
+            let (status, text) = made.finish(n, address);
+            write_reply(&out, owner, n, status, &text);
+        });
+        Ok(())
+    }
+
+    /// Bring back up the interfaces made that went down, and give back the
+    /// address to those that lost it. While the port itself is down there is
+    /// nothing to do.
+    fn keep(&self) {
+        for link in self.made.lock().iter() {
+            let Some((address, prefix)) = link.address else {
+                continue;
+            };
+            if !is_up(&link.parent) {
+                continue;
+            }
+            if !is_up(&link.name) {
+                let _ = ip(&["link", "set", &link.name, "up"]);
+            }
+            if !has_address(&link.name, address) {
+                let _ = add_address(&link.name, address, prefix);
+            }
         }
-        self.made.push(name.clone());
-        (0, format!("{name} {address}/{prefix}"))
     }
 
     // -- Listening ------------------------------------------------------------
@@ -416,6 +511,46 @@ fn ip(args: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn add_address(name: &str, address: Ipv4Addr, prefix: u32) -> Result<(), String> {
+    ip(&["addr", "add", &format!("{address}/{prefix}"), "dev", name])
+}
+
+/// `iface` exists and is administratively up.
+fn is_up(iface: &str) -> bool {
+    fs::read_to_string(format!("/sys/class/net/{iface}/flags"))
+        .ok()
+        .and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok())
+        .is_some_and(|flags| flags & libc::IFF_UP as u32 != 0)
+}
+
+/// `iface` has the IPv4 `address`.
+fn has_address(iface: &str, address: Ipv4Addr) -> bool {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `list`, walked while valid and freed once;
+    // `ifa_addr` is a sockaddr_in when its family says so.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            // Unknown: don't touch the interface.
+            return true;
+        }
+        let mut found = false;
+        let mut p = list;
+        while !p.is_null() {
+            let a = &*p;
+            if !a.ifa_addr.is_null()
+                && libc::c_int::from((*a.ifa_addr).sa_family) == libc::AF_INET
+                && std::ffi::CStr::from_ptr(a.ifa_name).to_bytes() == iface.as_bytes()
+            {
+                let sin = std::ptr::read_unaligned(a.ifa_addr.cast::<libc::sockaddr_in>());
+                found |= Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)) == address;
+            }
+            p = a.ifa_next;
+        }
+        libc::freeifaddrs(list);
+        found
     }
 }
 

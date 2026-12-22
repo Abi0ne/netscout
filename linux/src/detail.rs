@@ -8,12 +8,16 @@ use adw::prelude::*;
 use netscout_core::Host;
 
 use crate::labels;
+use crate::merlin;
 use crate::terminal::{self, Remote};
 
 /// Sends a Wake-on-LAN packet; `Err` carries the message to show.
 pub type WakeFn = Rc<dyn Fn(&Host) -> Result<(), String>>;
 /// Opens a remote session to a host on a port.
 pub type ConnectFn = Box<dyn Fn(&Host, Remote, u16)>;
+
+/// Opens a session to a host in Merlin.
+pub type MerlinFn = Box<dyn Fn(&Host, Remote)>;
 
 /// What the card can ask the window to do.
 pub struct Actions {
@@ -25,6 +29,8 @@ pub struct Actions {
     pub forget: Box<dyn Fn(&str)>,
     pub wake: WakeFn,
     pub connect: ConnectFn,
+    /// Open a session to a host in Merlin.
+    pub merlin: MerlinFn,
 }
 
 /// The device's note in the card: the same note as in the table's column,
@@ -54,7 +60,7 @@ pub struct Card {
 /// Placeholder shown with nothing selected.
 pub fn empty() -> gtk::Widget {
     adw::StatusPage::builder()
-        .icon_name("network-workgroup-symbolic")
+        .icon_name("netscout-globe-symbolic")
         .title("Nessun dispositivo selezionato")
         .description("Seleziona un dispositivo dalla lista.")
         .css_classes(["compact"])
@@ -104,6 +110,7 @@ pub fn build(
             offline,
             actions.open_url,
             actions.connect,
+            actions.merlin,
         ));
     }
 
@@ -198,7 +205,7 @@ pub fn unsaved_bar(
     shortcut: Option<&str>,
 ) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let icon = gtk::Image::from_icon_name("document-edit-symbolic");
+    let icon = gtk::Image::from_icon_name("netscout-pencil-circle-fill-symbolic");
     icon.add_css_class("warning");
     b.append(&icon);
     let l = gtk::Label::new(Some("Non salvate"));
@@ -283,7 +290,7 @@ fn deep_scan_section(
         button.set_sensitive(false);
     } else {
         let content = adw::ButtonContent::builder()
-            .icon_name("edit-find-symbolic")
+            .icon_name("netscout-scope-symbolic")
             .label(if offline {
                 "Riscansiona"
             } else {
@@ -337,7 +344,7 @@ pub fn wake_button(host: &Host, compact: bool, wake: WakeFn) -> gtk::Widget {
     let button = gtk::Button::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("system-shutdown-symbolic")
+                .icon_name("netscout-power-symbolic")
                 .label(if compact {
                     "Accendi"
                 } else {
@@ -463,6 +470,7 @@ fn ports_section(
     offline: bool,
     open_url: Box<dyn Fn(&str)>,
     connect: ConnectFn,
+    open_in_merlin: MerlinFn,
 ) -> gtk::Widget {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let title = gtk::Label::new(Some(if offline {
@@ -484,6 +492,8 @@ fn ports_section(
 
     let open_url = Rc::new(open_url);
     let connect = Rc::new(connect);
+    let open_in_merlin = Rc::new(open_in_merlin);
+    let merlin_enabled = merlin::enabled();
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::None);
     list.add_css_class("boxed-list");
@@ -511,9 +521,25 @@ fn ports_section(
                 }
                 None => button.set_tooltip_text(Some(&kind.help())),
             }
-            let (connect, host, number) = (connect.clone(), host.clone(), port.number);
-            button.connect_clicked(move |_| connect(&host, kind, number));
+            let (connect, h, number) = (connect.clone(), host.clone(), port.number);
+            button.connect_clicked(move |_| connect(&h, kind, number));
             row.add_suffix(&button);
+            if merlin_enabled {
+                let button = link_button("Merlin", "");
+                match merlin::unavailable_reason() {
+                    Some(reason) => {
+                        button.set_sensitive(false);
+                        button.set_tooltip_text(Some(reason));
+                    }
+                    None => button.set_tooltip_text(Some(&format!(
+                        "Apri una sessione {} in Merlin",
+                        kind.label()
+                    ))),
+                }
+                let (open, host) = (open_in_merlin.clone(), host.clone());
+                button.connect_clicked(move |_| open(&host, kind));
+                row.add_suffix(&button);
+            }
         }
         list.append(&row);
     }

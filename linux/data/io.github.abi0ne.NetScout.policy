@@ -21,4 +21,20 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/netscout</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">--agent</annotate>
   </action>
+  <!-- Installs a new version downloaded from GitHub (netscout with the
+       install-update argument), after checking it again as root. -->
+  <action id="io.github.abi0ne.NetScout.update">
+    <description>Install a new version of NetScout</description>
+    <description xml:lang="it">Installare una nuova versione di NetScout</description>
+    <message>Authentication is required to install the new version of NetScout.</message>
+    <message xml:lang="it">Serve la password per installare la nuova versione di NetScout.</message>
+    <icon_name>io.github.abi0ne.NetScout</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/netscout</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--install-update</annotate>
+  </action>
 </policyconfig>

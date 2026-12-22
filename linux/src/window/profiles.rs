@@ -59,7 +59,7 @@ pub(super) fn build(notes: table::Notes) -> ProfilesWidgets {
     list_stack.add_named(&scroller, Some("list"));
     list_stack.add_named(
         &adw::StatusPage::builder()
-            .icon_name("document-save-symbolic")
+            .icon_name("netscout-archivebox-symbolic")
             .title("Nessun profilo")
             .description("A scansione finita, usa «Salva come profilo…».")
             .css_classes(["compact"])
@@ -68,7 +68,7 @@ pub(super) fn build(notes: table::Notes) -> ProfilesWidgets {
     );
     list_stack.add_named(
         &adw::StatusPage::builder()
-            .icon_name("edit-find-symbolic")
+            .icon_name("netscout-search-symbolic")
             .title("Nessun risultato")
             .description("Nessun profilo corrisponde alla ricerca.")
             .css_classes(["compact"])
@@ -134,7 +134,7 @@ pub(super) fn build(notes: table::Notes) -> ProfilesWidgets {
     let detail_stack = gtk::Stack::new();
     detail_stack.add_named(
         &adw::StatusPage::builder()
-            .icon_name("document-save-symbolic")
+            .icon_name("netscout-archivebox-symbolic")
             .title("Nessun profilo selezionato")
             .description("Seleziona un profilo dalla lista.")
             .build(),
@@ -802,6 +802,8 @@ impl Window {
             };
             if close {
                 this.window.close();
+            } else {
+                crate::updates::cancel_restart();
             }
         });
         dialog.present(Some(&self.window));
@@ -1153,9 +1155,11 @@ impl Window {
                         self.show_error(&format!("Note non copiate nel nuovo profilo: {e}"));
                     }
                 }
-                if let Some(vlan) = self.scanned_vlan.get() {
-                    if let Err(e) = store.clone().set_vlans(saved.id.clone(), vec![vlan.to_profile()]) {
-                        self.show_error(&format!("VLAN non salvata nel profilo: {e}"));
+                let vlans = self.scanned_vlans();
+                if !vlans.is_empty() {
+                    let vlans = vlans.iter().map(|v| v.to_profile()).collect();
+                    if let Err(e) = store.clone().set_vlans(saved.id.clone(), vlans) {
+                        self.show_error(&format!("VLAN non salvate nel profilo: {e}"));
                     }
                 }
                 *self.saved_scan_profile.borrow_mut() = Some(saved.id);
@@ -1168,7 +1172,7 @@ impl Window {
 
     /// Replace profile `id` with this scan: the devices up and those off.
     /// The profile's other VLANs, scanned another time, stay as they were;
-    /// the native network and this scan's VLAN are replaced.
+    /// the native network and this scan's VLANs are replaced.
     pub(super) fn update_profile(&self, id: &str) -> bool {
         let Some(store) = &self.profile_store else {
             return false;
